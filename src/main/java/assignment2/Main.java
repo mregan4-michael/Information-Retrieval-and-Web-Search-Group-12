@@ -7,9 +7,40 @@ import java.util.List;
 
 public class Main {
 
-    public static void main(String[] args) throws Exception {
+    private static final Path COLLECTION = Paths.get("Assignment Two");
+    private static final Path INDEX = Paths.get("index");
+    private static final Path DENSE_INDEX = Paths.get("index_dense");
+    private static final Path EMBEDDINGS = Paths.get("embeddings");
+    private static final Path TOPICS = Paths.get("topics.txt");
+    private static final Path RUN = Paths.get("runs", Searcher.RUN_TAG + ".run");
+    private static final Path DENSE_RUN = Paths.get("runs", Hybrid.DENSE_TAG + ".run");
+    private static final Path HYBRID_RUN = Paths.get("runs", Hybrid.HYBRID_TAG + ".run");
 
-        Path collectionDir = Paths.get("Assignment Two", "Assignment Two");
+    public static void main(String[] args) throws Exception {
+        String mode = args.length > 0 ? args[0] : "all";
+
+        if (mode.equals("parse")) {
+            parseOnly();
+        }
+        if (mode.equals("index") || mode.equals("all")) {
+            Indexer.build(COLLECTION, INDEX);
+        }
+        if (mode.equals("search") || mode.equals("all")) {
+            Searcher.run(TOPICS, INDEX, RUN);
+        }
+        if (mode.equals("export")) {
+            Exporter.export(COLLECTION, EMBEDDINGS);
+        }
+        if (mode.equals("denseindex")) {
+            DenseIndexer.build(EMBEDDINGS, DENSE_INDEX);
+        }
+        if (mode.equals("hybrid")) {
+            Hybrid.run(TOPICS, INDEX, DENSE_INDEX, EMBEDDINGS, DENSE_RUN, HYBRID_RUN);
+        }
+    }
+
+    private static void parseOnly() throws Exception {
+        Path collectionDir = Paths.get("Assignment Two");
         Path fbis = collectionDir.resolve("fbis");
         Path fr94 = collectionDir.resolve("fr94");
         Path ft = collectionDir.resolve("ft");
