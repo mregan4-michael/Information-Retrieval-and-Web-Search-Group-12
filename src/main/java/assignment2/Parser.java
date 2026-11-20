@@ -138,11 +138,6 @@ public class Parser{
         ));
     }
 
-    // Returns a field's collected text or empty sting
-    private static String get(Map<String, StringBuilder> fields, String tag) {
-        StringBuilder sb = fields.get(tag);
-        return sb == null ? "" : sb.toString().trim();
-    }
 
 
     // Returns content of every <TAG>...</TAG>
