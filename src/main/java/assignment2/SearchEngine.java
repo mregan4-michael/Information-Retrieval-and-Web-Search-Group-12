@@ -1,31 +1,55 @@
 package assignment2;
 
+import java.io.IOException;
 import java.io.PrintWriter;
+import java.io.StringReader;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 
 import org.apache.lucene.analysis.Analyzer;
+import org.apache.lucene.analysis.TokenStream;
 import org.apache.lucene.analysis.tokenattributes.CharTermAttribute;
 import org.apache.lucene.index.DirectoryReader;
+import org.apache.lucene.index.Term;
 import org.apache.lucene.queryparser.classic.MultiFieldQueryParser;
 import org.apache.lucene.queryparser.classic.QueryParser;
+import org.apache.lucene.search.BooleanClause;
+import org.apache.lucene.search.BooleanQuery;
+import org.apache.lucene.search.BoostQuery;
 import org.apache.lucene.search.IndexSearcher;
 import org.apache.lucene.search.Query;
 import org.apache.lucene.search.ScoreDoc;
+import org.apache.lucene.search.TermQuery;
 import org.apache.lucene.search.TopDocs;
 import org.apache.lucene.search.similarities.Similarity;
 import org.apache.lucene.store.FSDirectory;
+import org.apache.lucene.queries.mlt.MoreLikeThis;
 
 
 
 public class SearchEngine {
     
-    public static void search(Path indexPath, List<Entry> queries, boolean querySet, Analyzer analyzer, Similarity similarity, Path outputPath, float titleBoost, float bodyBoost) throws Exception{
+    private static final int PRF_K = 5;
+    private static final int PRF_M = 10;
+    private static final float PRF_EXPANSION_BOOST = 0.3f;
+
+
+    /**
+     * Search Type
+     */
+    public enum SearchType {
+        BASIC,
+        PRF 
+    }
+    
+    public static void search(SearchType searchType ,Path indexPath, List<Entry> queries, boolean querySet, Analyzer analyzer, Similarity similarity, Path outputPath, float titleBoost, float bodyBoost) throws Exception{
         try (FSDirectory directory = FSDirectory.open(indexPath);
             DirectoryReader reader = DirectoryReader.open(directory);
             PrintWriter output = new PrintWriter(Files.newBufferedWriter(outputPath))) {
@@ -35,6 +59,7 @@ public class SearchEngine {
 
             boosts.put("title", titleBoost);
             boosts.put("body", bodyBoost);
+            
 
             MultiFieldQueryParser parser = new MultiFieldQueryParser(
                 new String[]{"title", "body"},
@@ -42,32 +67,66 @@ public class SearchEngine {
                 boosts
             );
             
-            if(querySet){ 
-                searchQuerySet(queries, parser, searcher, output);
-            }else{
+            if (querySet) {
+                switch (searchType) {
+                    case BASIC -> searchEntryQuerySet(queries, parser, searcher, output);
+                    case PRF -> {
+                        List<Query> expanded = getPseudoRelevanceFeedbackQueries(PRF_K, PRF_M, queries, analyzer, reader, parser, searcher, PRF_EXPANSION_BOOST);
+                            searchQuerySet(expanded, parser, searcher, output);
+                    }
+                }
+            } else {
                 searchQuery(queries.get(0), analyzer, parser, searcher, output);
             }
         }
     }
 
-    public static void searchQuerySet(List<Entry> queries, MultiFieldQueryParser parser, IndexSearcher searcher, PrintWriter output) throws Exception {
-        for (int i=0;i<queries.size();i++){
-                searchQuery(queries.get(i), parser, searcher, output, i+1);
+    public static List<Query> getPseudoRelevanceFeedbackQueries(int prf_k, int prf_m, List<Entry> queries, Analyzer analyzer, DirectoryReader reader, MultiFieldQueryParser parser, IndexSearcher searcher, float expansionBoost) throws Exception {
+        MoreLikeThis mlt = new MoreLikeThis(reader);
+        mlt.setAnalyzer(analyzer);
+        mlt.setFieldNames(new String[]{"body"});
+        mlt.setMinTermFreq(1);
+        mlt.setMinDocFreq(1);
+        mlt.setMinWordLen(3);
+        mlt.setMaxQueryTerms(prf_m);
 
+        List<Query> expandedQueries = new ArrayList<>();
+
+        for (int i = 0; i < queries.size(); i++) {
+            String queryText = queries.get(i).body();
+            Query originalQuery = parser.parse(QueryParser.escape(queryText));
+            Query expandedQuery = expandQuery(originalQuery, queryText, searcher, analyzer, mlt, prf_k, prf_m, expansionBoost);
+
+            expandedQueries.add(expandedQuery);
+        }
+
+
+        return expandedQueries;
+    }
+
+    public static void searchQuerySet(List<Query> queries, MultiFieldQueryParser parser, IndexSearcher searcher, PrintWriter output) throws Exception {
+        for (int i=0;i<queries.size();i++){
+                searchQuery(queries.get(i), searcher, output, i+1);
             }
     }
 
-    public static void searchQuery(Entry queryObject, MultiFieldQueryParser parser, IndexSearcher searcher, PrintWriter output, int queryNumber) throws Exception {
-        String queryText = queryObject.body();
-        Query query = parser.parse(QueryParser.escape(queryText));
-        TopDocs results = searcher.search(query, 50);
-        int rank = 1;
-
-        for(ScoreDoc hit: results.scoreDocs){
-            String docId = searcher.storedFields().document(hit.doc).get("id");
-            output.printf(Locale.US, "%d Q0 %s %d %.6f lucene%n", queryNumber, docId, rank++, hit.score);
-        }    
+    public static void searchEntryQuerySet(List<Entry> queries, MultiFieldQueryParser parser, IndexSearcher searcher, PrintWriter output) throws Exception {
+        for (int i=0;i<queries.size();i++){
+                String queryText = queries.get(i).body();
+                Query query = parser.parse(QueryParser.escape(queryText));
+                searchQuery(query, searcher, output, i+1);
+            }
     }
+
+    public static void searchQuery(Query query, IndexSearcher searcher, PrintWriter output, int queryNumber) throws Exception {
+    TopDocs results = searcher.search(query, 50);
+    int rank = 1;
+
+    for (ScoreDoc hit : results.scoreDocs) {
+        String docId = searcher.storedFields().document(hit.doc).get("id");
+        output.printf(Locale.US, "%d Q0 %s %d %.6f lucene%n", queryNumber, docId, rank++, hit.score);
+    }
+}
 
     public static void searchQuery(Entry queryObject, Analyzer analyzer, MultiFieldQueryParser parser, IndexSearcher searcher, PrintWriter output) throws Exception {
         String queryText = queryObject.body();
@@ -101,6 +160,59 @@ public class SearchEngine {
         if (results.scoreDocs.length == 0) {
             System.out.println("No matching documents found.");
         }
+    }
+
+
+
+    private static Query expandQuery(Query originalQuery, String queryText, IndexSearcher searcher, Analyzer analyzer, MoreLikeThis mlt, int k, int m, float expansionBoost) throws Exception {
+
+        TopDocs initialResults = searcher.search(originalQuery, k);
+
+        StringBuilder feedbackText = new StringBuilder();
+
+        for(ScoreDoc hit : initialResults.scoreDocs){
+            String body = searcher.storedFields().document(hit.doc).get("body");
+            if (body != null) feedbackText.append(body).append(' '); 
+        }
+
+        if (feedbackText.length() == 0) return originalQuery;
+
+        String[] interestingTerms = mlt.retrieveInterestingTerms(new StringReader(feedbackText.toString()), "body");
+        Set<String> originalTerms = new HashSet<>(analyze(analyzer, queryText));
+        List<String> selectedTerms = new ArrayList<>();
+
+        for (String term : interestingTerms) {
+            if (originalTerms.contains(term)) continue;
+            selectedTerms.add(term);
+            if (selectedTerms.size() >= m) break;
+        }
+
+        if (selectedTerms.isEmpty()) return originalQuery;
+
+        // Combine original query and expansion terms
+        BooleanQuery.Builder expanded = new BooleanQuery.Builder(); // empty builder query
+        expanded.add(originalQuery, BooleanClause.Occur.MUST); // add original query as a MUST
+
+        for (String term : selectedTerms) {
+            Query expansion = new BoostQuery(new TermQuery(new Term("body", term)), expansionBoost);
+            expanded.add(expansion, BooleanClause.Occur.SHOULD);
+        }
+
+        return expanded.build();
+
+        
+    }
+
+
+    private static List<String> analyze(Analyzer analyzer, String text) throws IOException {
+        List<String> tokens = new ArrayList<>();
+        try (TokenStream stream = analyzer.tokenStream("body", new StringReader(text))) { // Token stream with analyser
+            CharTermAttribute attribute = stream.addAttribute(CharTermAttribute.class); // Text of token
+            stream.reset();
+            while (stream.incrementToken()) tokens.add(attribute.toString());  // Add processed token to list
+            stream.end();
+        }
+        return tokens;
     }
 
 }
