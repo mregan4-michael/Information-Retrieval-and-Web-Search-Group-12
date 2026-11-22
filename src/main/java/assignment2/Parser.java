@@ -11,6 +11,8 @@ import java.util.Map;
 import java.util.Set;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
 public class Parser{
@@ -122,7 +124,7 @@ public class Parser{
     static List<LATimesEntry> parseLATimes(Path file) throws IOException {
         return parse(file, LATIMES_FIELDS, d -> new LATimesEntry(
             d.get("DOCNO"),
-            d.get("DOCID"),
+            d.get("DOCID."),
             d.get("DATE"),
             d.get("SECTION"),
             d.get("LENGTH"),
@@ -139,6 +141,35 @@ public class Parser{
     }
 
 
+    private static final Pattern TOP = Pattern.compile("<top>(.*?)</top>", Pattern.DOTALL);
+    private static final Pattern NUM = Pattern.compile("Number:\\s*(\\d+)");
+    private static final Pattern TITLE = Pattern.compile("<title>(.*?)<desc>", Pattern.DOTALL);
+    private static final Pattern DESC = Pattern.compile("Description:(.*?)<narr>", Pattern.DOTALL);
+    private static final Pattern NARR = Pattern.compile("Narrative:(.*)", Pattern.DOTALL);
+
+    static List<Topic> parseTopic(Path file) throws IOException {
+        String content = Files.readString(file, StandardCharsets.ISO_8859_1);
+        List<Topic> topics = new ArrayList<>();
+
+        Matcher top = TOP.matcher(content);
+        while (top.find()) {
+            String block = top.group(1);
+            Matcher num = NUM.matcher(block);
+            if (!num.find()) continue;
+            topics.add(new Topic(
+                num.group(1).trim(),
+                group(TITLE, block),
+                group(DESC, block),
+                group(NARR, block)
+            ));
+        }
+        return topics;
+    }
+
+    private static String group(Pattern p, String block) {
+        Matcher m = p.matcher(block);
+        return m.find() ? m.group(1).replaceAll("\\s+", " ").trim() : "";
+    }
 
     // Returns content of every <TAG>...</TAG>
     private static String element(String doc, String tag) {
