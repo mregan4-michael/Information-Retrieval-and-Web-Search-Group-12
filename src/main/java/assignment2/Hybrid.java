@@ -31,11 +31,10 @@ public class Hybrid {
 
     static void run(Path topicsFile, Path lexicalIndex, Path denseIndex, Path embeddingsDir,
                     Path denseRun, Path hybridRun) throws IOException, ParseException {
-        List<Topic> topics = TopicParser.parse(topicsFile);
-        Map<Integer, float[]> topicVectors = readTopicVectors(embeddingsDir);
+        List<Topic> topics = Parser.parseTopic(topicsFile);
+        Map<String, float[]> topicVectors = readTopicVectors(embeddingsDir);
 
-        MultiFieldQueryParser parser = new MultiFieldQueryParser(
-            new String[] {"title", "body"}, Searcher.analyzer(), Map.of("title", 1f, "body", 1f));
+        MultiFieldQueryParser parser = new MultiFieldQueryParser( new String[] {"title", "body"}, Searcher.analyzer(), Map.of("title", 1f, "body", 1f));
 
         if (denseRun.getParent() != null) Files.createDirectories(denseRun.getParent());
         if (hybridRun.getParent() != null) Files.createDirectories(hybridRun.getParent());
@@ -89,19 +88,19 @@ public class Hybrid {
         }
     }
 
-    private static Map<Integer, float[]> readTopicVectors(Path embeddingsDir) throws IOException {
+    private static Map<String, float[]> readTopicVectors(Path embeddingsDir) throws IOException {
         List<String> ids = Files.readAllLines(embeddingsDir.resolve("topic_ids.txt"), StandardCharsets.UTF_8)
             .stream().filter(s -> !s.isBlank()).toList();
         byte[] bytes = Files.readAllBytes(embeddingsDir.resolve("topic_vectors.f32"));
         int dims = bytes.length / 4 / ids.size();
 
         ByteBuffer buf = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN);
-        Map<Integer, float[]> vectors = new LinkedHashMap<>();
+        Map<String, float[]> vectors = new LinkedHashMap<>();
         for (String id : ids) {
             float[] v = new float[dims];
             buf.asFloatBuffer().get(v);
             buf.position(buf.position() + dims * 4);
-            vectors.put(Integer.parseInt(id.trim()), v);
+            vectors.put(id.trim(), v);
         }
         return vectors;
     }

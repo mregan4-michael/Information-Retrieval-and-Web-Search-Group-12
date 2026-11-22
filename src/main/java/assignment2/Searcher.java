@@ -49,9 +49,8 @@ public class Searcher {
     }
 
     static void run(Path topicsFile, Path indexDir, Path runFile) throws IOException, ParseException {
-        List<Topic> topics = TopicParser.parse(topicsFile);
-        MultiFieldQueryParser parser = new MultiFieldQueryParser(
-            new String[] {"title", "body"}, analyzer(), Map.of("title", 1f, "body", 1f));
+        List<Topic> topics = Parser.parseTopic(topicsFile);
+        MultiFieldQueryParser parser = new MultiFieldQueryParser(new String[] {"title", "body"}, analyzer(), Map.of("title", 1f, "body", 1f));
 
         if (runFile.getParent() != null) Files.createDirectories(runFile.getParent());
 
@@ -86,9 +85,9 @@ public class Searcher {
         return hits;
     }
 
-    static void writeRun(BufferedWriter out, int topic, List<Hit> hits, String tag) throws IOException {
+    static void writeRun(BufferedWriter out, String topic, List<Hit> hits, String tag) throws IOException {
         for (int rank = 0; rank < hits.size(); rank++) {
-            out.write(String.format(Locale.ROOT, "%d Q0 %s %d %.6f %s%n",
+            out.write(String.format(Locale.ROOT, "%s Q0 %s %d %.6f %s%n",
                 topic, hits.get(rank).docno(), rank + 1, hits.get(rank).score(), tag));
         }
     }

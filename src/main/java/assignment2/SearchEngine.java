@@ -18,6 +18,7 @@ import org.apache.lucene.analysis.TokenStream;
 import org.apache.lucene.analysis.tokenattributes.CharTermAttribute;
 import org.apache.lucene.index.DirectoryReader;
 import org.apache.lucene.index.Term;
+import org.apache.lucene.queries.mlt.MoreLikeThis;
 import org.apache.lucene.queryparser.classic.MultiFieldQueryParser;
 import org.apache.lucene.queryparser.classic.QueryParser;
 import org.apache.lucene.search.BooleanClause;
@@ -30,16 +31,13 @@ import org.apache.lucene.search.TermQuery;
 import org.apache.lucene.search.TopDocs;
 import org.apache.lucene.search.similarities.Similarity;
 import org.apache.lucene.store.FSDirectory;
-import org.apache.lucene.queries.mlt.MoreLikeThis;
 
 
 
 public class SearchEngine {
-    
     private static final int PRF_K = 5;
     private static final int PRF_M = 10;
     private static final float PRF_EXPANSION_BOOST = 0.3f;
-
 
     /**
      * Search Type
@@ -60,7 +58,6 @@ public class SearchEngine {
             boosts.put("title", titleBoost);
             boosts.put("body", bodyBoost);
             
-
             MultiFieldQueryParser parser = new MultiFieldQueryParser(
                 new String[]{"title", "body"},
                 analyzer,
@@ -112,10 +109,10 @@ public class SearchEngine {
 
     public static void searchEntryQuerySet(List<Entry> queries, MultiFieldQueryParser parser, IndexSearcher searcher, PrintWriter output) throws Exception {
         for (int i=0;i<queries.size();i++){
-                String queryText = queries.get(i).body();
-                Query query = parser.parse(QueryParser.escape(queryText));
-                searchQuery(query, searcher, output, i+1);
-            }
+            String queryText = queries.get(i).body();
+            Query query = parser.parse(QueryParser.escape(queryText));
+            searchQuery(query, searcher, output, i+1);
+        }
     }
 
     public static void searchQuery(Query query, IndexSearcher searcher, PrintWriter output, int queryNumber) throws Exception {
@@ -161,7 +158,6 @@ public class SearchEngine {
             System.out.println("No matching documents found.");
         }
     }
-
 
 
     private static Query expandQuery(Query originalQuery, String queryText, IndexSearcher searcher, Analyzer analyzer, MoreLikeThis mlt, int k, int m, float expansionBoost) throws Exception {

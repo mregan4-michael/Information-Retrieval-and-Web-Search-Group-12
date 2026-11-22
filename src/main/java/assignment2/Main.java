@@ -8,7 +8,7 @@ import java.util.List;
 
 public class Main {
 
-    private static final Path COLLECTION = Paths.get("Assignment Two");
+    private static final Path COLLECTION = Paths.get("Assignment Two", "Assignment Two");
     private static final Path INDEX = Paths.get("index");
     private static final Path DENSE_INDEX = Paths.get("index_dense");
     private static final Path EMBEDDINGS = Paths.get("embeddings");
@@ -47,7 +47,7 @@ public class Main {
     }
 
     private static void parseOnly() throws Exception {
-        Path collectionDir = Paths.get("Assignment Two");
+        Path collectionDir = COLLECTION;
         Path fbis = collectionDir.resolve("fbis");
         Path fr94 = collectionDir.resolve("fr94");
         Path ft = collectionDir.resolve("ft");
