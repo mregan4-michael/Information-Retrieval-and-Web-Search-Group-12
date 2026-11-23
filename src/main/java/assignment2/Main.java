@@ -7,6 +7,8 @@ import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.stream.Stream;
+import org.apache.lucene.search.Query;
+
 
 import org.apache.lucene.analysis.Analyzer;
 import org.apache.lucene.analysis.en.EnglishAnalyzer;
@@ -21,7 +23,6 @@ public class Main {
     private static final Path DENSE_INDEX = Paths.get("index_dense");
     private static final Path EMBEDDINGS = Paths.get("embeddings");
     private static final Path TOPICS = Paths.get("topics.txt");
-    private static final Path RUN = Paths.get("runs", Searcher.RUN_TAG + ".run");
     private static final Path DENSE_RUN = Paths.get("runs", Hybrid.DENSE_TAG + ".run");
     private static final Path HYBRID_RUN = Paths.get("runs", Hybrid.HYBRID_TAG + ".run");
 
@@ -51,7 +52,24 @@ public class Main {
             }
         }
         if (mode.equals("search") || mode.equals("all")) {
-            Searcher.run(TOPICS, INDEX, RUN);
+            List<Entry> queries = Parser.parseQueries(TOPICS);
+            for (Analyzer analyzer : ANALYZERS) {
+                for (Similarity similarity : SIMILARITIES) {
+                    Path index = indexPath(analyzer, similarity);
+                    Path run = Paths.get("runs", index.getFileName() + "_basic.run");
+                    SearchEngine.search(SearchEngine.SearchType.BASIC, index, queries, true, analyzer, similarity, run, 1.0f, 1.0f);
+                }
+            }
+        }
+        if (mode.equals("search-prf") || mode.equals("all")) {
+            List<Entry> queries = Parser.parseQueries(TOPICS);
+            for (Analyzer analyzer : ANALYZERS) {
+                for (Similarity similarity : SIMILARITIES) {
+                    Path index = indexPath(analyzer, similarity);
+                    Path run = Paths.get("runs", index.getFileName() + "_prf.run");
+                    SearchEngine.search(SearchEngine.SearchType.PRF, index, queries, true, analyzer, similarity, run, 1.0f, 1.0f);
+                }
+            }
         }
         if (mode.equals("export")) {
             Exporter.export(COLLECTION, EMBEDDINGS);
@@ -60,7 +78,9 @@ public class Main {
             DenseIndexer.build(EMBEDDINGS, DENSE_INDEX);
         }
         if (mode.equals("hybrid")) {
-            Hybrid.run(TOPICS, INDEX, DENSE_INDEX, EMBEDDINGS, DENSE_RUN, HYBRID_RUN);
+            Analyzer analyzer = ANALYZERS.get(0);
+            Similarity similarity = SIMILARITIES.get(0);
+            Hybrid.run(TOPICS, indexPath(analyzer, similarity), DENSE_INDEX, EMBEDDINGS, DENSE_RUN, HYBRID_RUN, analyzer, similarity);
         }
     }
 

@@ -12,6 +12,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.io.Writer;
 
 import org.apache.lucene.analysis.Analyzer;
 import org.apache.lucene.analysis.TokenStream;
@@ -90,9 +91,9 @@ public class SearchEngine {
         List<Query> expandedQueries = new ArrayList<>();
 
         for (int i = 0; i < queries.size(); i++) {
-            String queryText = queries.get(i).body();
-            Query originalQuery = parser.parse(QueryParser.escape(queryText));
-            Query expandedQuery = expandQuery(originalQuery, queryText, searcher, analyzer, mlt, prf_k, prf_m, expansionBoost);
+            Entry topic = queries.get(i);
+            Query originalQuery = buildQuery(topic, parser);
+            Query expandedQuery = expandQuery(originalQuery, queryText(topic), searcher, analyzer, mlt, prf_k, prf_m, expansionBoost);
 
             expandedQueries.add(expandedQuery);
         }
@@ -109,9 +110,8 @@ public class SearchEngine {
 
     public static void searchEntryQuerySet(List<Entry> queries, MultiFieldQueryParser parser, IndexSearcher searcher, PrintWriter output) throws Exception {
         for (int i=0;i<queries.size();i++){
-            String queryText = queries.get(i).body();
-            Query query = parser.parse(QueryParser.escape(queryText));
-            searchQuery(query, searcher, output, i+1);
+            Query query = buildQuery(queries.get(i), parser);
+            searchQuery(query, searcher, output, i + 1);
         }
     }
 
@@ -126,8 +126,8 @@ public class SearchEngine {
 }
 
     public static void searchQuery(Entry queryObject, Analyzer analyzer, MultiFieldQueryParser parser, IndexSearcher searcher, PrintWriter output) throws Exception {
-        String queryText = queryObject.body();
-        Query query = parser.parse(QueryParser.escape(queryText));
+        String queryText = queryText(queryObject);
+        Query query = buildQuery(queryObject, parser);
 
         System.out.println("\nSearch query: " + queryText);
         System.out.print("Cleaned query: ");
@@ -209,6 +209,36 @@ public class SearchEngine {
             stream.end();
         }
         return tokens;
+    }
+
+    static Query buildQuery(Entry topic, MultiFieldQueryParser parser) throws Exception {
+        String text = topic.title() + " " + topic.body();
+        return parser.parse(QueryParser.escape(text));
+    }
+
+    private static String queryText(Entry topic) {
+        return topic.title() + " " + topic.body();
+    }
+
+    static final int TOP_K = 1000;         
+    static final String ID_FIELD = "id";    
+
+    record Hit(String docno, float score) {}
+
+    static List<Hit> hits(IndexSearcher searcher, Query query) throws IOException {
+        ScoreDoc[] scoreDocs = searcher.search(query, TOP_K).scoreDocs;
+        List<Hit> hits = new ArrayList<>(scoreDocs.length);
+        for (ScoreDoc sd : scoreDocs) {
+            hits.add(new Hit(searcher.storedFields().document(sd.doc).get(ID_FIELD), sd.score));
+        }
+        return hits;
+}
+
+    static void writeRun(Writer out, String topic, List<Hit> hits, String tag) throws IOException {
+        for (int rank = 0; rank < hits.size(); rank++) {
+          out.write(String.format(Locale.ROOT, "%s Q0 %s %d %.6f %s%n",
+                topic, hits.get(rank).docno(), rank + 1, hits.get(rank).score(), tag));
+        }
     }
 
 }

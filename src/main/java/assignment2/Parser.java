@@ -227,4 +227,8 @@ public class Parser{
         }
     }
 
+    static List<Entry> parseQueries(Path file) throws IOException {
+        return parseTopic(file).stream().map(Topic::toEntry).toList();
+    }
+
 }

@@ -57,7 +57,7 @@ public class DenseIndexer {
                 ByteBuffer.wrap(row).order(ByteOrder.LITTLE_ENDIAN).asFloatBuffer().get(vec);
 
                 Document doc = new Document();
-                doc.add(new StringField("docno", docno, Field.Store.YES));
+                doc.add(new StringField(SearchEngine.ID_FIELD, docno, Field.Store.YES));
                 doc.add(new KnnFloatVectorField(VECTOR_FIELD, vec, VectorSimilarityFunction.DOT_PRODUCT));
                 writer.addDocument(doc);
 

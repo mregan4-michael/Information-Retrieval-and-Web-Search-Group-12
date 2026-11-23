@@ -12,12 +12,13 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
+import org.apache.lucene.analysis.Analyzer;
 import org.apache.lucene.index.DirectoryReader;
 import org.apache.lucene.index.IndexReader;
 import org.apache.lucene.queryparser.classic.MultiFieldQueryParser;
-import org.apache.lucene.queryparser.classic.ParseException;
 import org.apache.lucene.search.IndexSearcher;
 import org.apache.lucene.search.KnnFloatVectorQuery;
+import org.apache.lucene.search.similarities.Similarity;
 import org.apache.lucene.store.FSDirectory;
 
 public class Hybrid {
@@ -29,12 +30,12 @@ public class Hybrid {
     static final double LEXICAL_WEIGHT = 1.0;
     static final double DENSE_WEIGHT = 1.0;
 
-    static void run(Path topicsFile, Path lexicalIndex, Path denseIndex, Path embeddingsDir,
-                    Path denseRun, Path hybridRun) throws IOException, ParseException {
+static void run(Path topicsFile, Path lexicalIndex, Path denseIndex, Path embeddingsDir,
+                Path denseRun, Path hybridRun, Analyzer analyzer, Similarity similarity) throws Exception {
         List<Topic> topics = Parser.parseTopic(topicsFile);
         Map<String, float[]> topicVectors = readTopicVectors(embeddingsDir);
 
-        MultiFieldQueryParser parser = new MultiFieldQueryParser( new String[] {"title", "body"}, Searcher.analyzer(), Map.of("title", 1f, "body", 1f));
+        MultiFieldQueryParser parser = new MultiFieldQueryParser( new String[] {"title", "body"}, analyzer, Map.of("title", 1f, "body", 1f));
 
         if (denseRun.getParent() != null) Files.createDirectories(denseRun.getParent());
         if (hybridRun.getParent() != null) Files.createDirectories(hybridRun.getParent());
@@ -45,7 +46,7 @@ public class Hybrid {
              BufferedWriter hybridOut = Files.newBufferedWriter(hybridRun)) {
 
             IndexSearcher lexSearcher = new IndexSearcher(lexReader);
-            lexSearcher.setSimilarity(Searcher.similarity());
+            lexSearcher.setSimilarity(similarity);
             IndexSearcher denseSearcher = new IndexSearcher(denseReader);
 
             for (Topic topic : topics) {
@@ -55,13 +56,12 @@ public class Hybrid {
                         + "; rerun scripts/embed.py");
                 }
 
-                List<Searcher.Hit> lexical = Searcher.search(lexSearcher, parser, topic);
-                List<Searcher.Hit> dense = Searcher.hits(denseSearcher,
-                    new KnnFloatVectorQuery(DenseIndexer.VECTOR_FIELD, vector, Searcher.TOP_K));
-                List<Searcher.Hit> fused = fuse(lexical, dense);
+                List<SearchEngine.Hit> lexical = SearchEngine.hits(lexSearcher , SearchEngine.buildQuery(topic.toEntry(), parser));
+                List<SearchEngine.Hit> dense = SearchEngine.hits(denseSearcher, new KnnFloatVectorQuery(DenseIndexer.VECTOR_FIELD, vector, SearchEngine.TOP_K));
+                List<SearchEngine.Hit> fused = fuse(lexical, dense);
 
-                Searcher.writeRun(denseOut, topic.number(), dense, DENSE_TAG);
-                Searcher.writeRun(hybridOut, topic.number(), fused, HYBRID_TAG);
+                SearchEngine.writeRun(denseOut, topic.number(), dense, DENSE_TAG);
+                SearchEngine.writeRun(hybridOut, topic.number(), fused, HYBRID_TAG);
                 System.out.println("topic " + topic.number() + ": bm25 " + lexical.size()
                     + ", dense " + dense.size() + ", fused " + fused.size());
             }
@@ -69,7 +69,7 @@ public class Hybrid {
         System.out.println("runs written to " + denseRun + " and " + hybridRun);
     }
 
-    static List<Searcher.Hit> fuse(List<Searcher.Hit> lexical, List<Searcher.Hit> dense) {
+    static List<SearchEngine.Hit> fuse(List<SearchEngine.Hit> lexical, List<SearchEngine.Hit> dense) {
         Map<String, Double> scores = new HashMap<>();
         addRanking(scores, lexical, LEXICAL_WEIGHT);
         addRanking(scores, dense, DENSE_WEIGHT);
@@ -77,12 +77,12 @@ public class Hybrid {
         return scores.entrySet().stream()
             .sorted(Map.Entry.<String, Double>comparingByValue().reversed()
                 .thenComparing(Map.Entry.comparingByKey()))
-            .limit(Searcher.TOP_K)
-            .map(e -> new Searcher.Hit(e.getKey(), e.getValue().floatValue()))
+            .limit(SearchEngine.TOP_K)
+            .map(e -> new SearchEngine.Hit(e.getKey(), e.getValue().floatValue()))
             .toList();
     }
 
-    private static void addRanking(Map<String, Double> scores, List<Searcher.Hit> ranking, double weight) {
+    private static void addRanking(Map<String, Double> scores, List<SearchEngine.Hit> ranking, double weight) {
         for (int i = 0; i < ranking.size(); i++) {
             scores.merge(ranking.get(i).docno(), weight / (RRF_K + i + 1), Double::sum);
         }
