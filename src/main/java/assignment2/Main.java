@@ -1,9 +1,17 @@
 package assignment2;
 
+import java.io.IOException;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.stream.Stream;
+
+import org.apache.lucene.analysis.Analyzer;
+import org.apache.lucene.analysis.en.EnglishAnalyzer;
+import org.apache.lucene.search.similarities.BM25Similarity;
+import org.apache.lucene.search.similarities.Similarity;
 
 
 public class Main {
@@ -17,6 +25,15 @@ public class Main {
     private static final Path DENSE_RUN = Paths.get("runs", Hybrid.DENSE_TAG + ".run");
     private static final Path HYBRID_RUN = Paths.get("runs", Hybrid.HYBRID_TAG + ".run");
 
+    private static final List<Similarity> SIMILARITIES = List.of(
+        new BM25Similarity(1.2f, 0.75f)
+    );
+
+    private static final List<Analyzer> ANALYZERS = List.of(
+        new EnglishAnalyzer()
+    );
+
+
     public static void main(String[] args) throws Exception {
         String mode = args.length > 0 ? args[0] : "all";
 
@@ -24,13 +41,14 @@ public class Main {
             parseOnly();
         }
         if (mode.equals("index") || mode.equals("all")) {
-            List<Entry> docs = new ArrayList<>();
-            Parser.FileParser[] parsers = { Parser::parseFBIS, Parser::parseFR, Parser::parseFT, Parser::parseLATimes };
-            String[] folders = { "fbis", "fr94", "ft", "latimes" };
-            for (int i = 0; i < folders.length; i++) {
-                Parser.parseFolder(COLLECTION.resolve(folders[i]), parsers[i], docs::add);
+            for (Analyzer analyzer : ANALYZERS) {
+                for (Similarity similarity : SIMILARITIES) {
+                    Path indexPath = indexPath(analyzer, similarity);
+                    System.out.println("building " + indexPath);
+                    Indexer.buildIndex(COLLECTION, indexPath, analyzer, similarity);
+                    System.out.printf("%s: %.1f MB%n", indexPath, sizeOf(indexPath) / (1024.0 * 1024.0));
+                }
             }
-            Indexer.buildIndex(docs, INDEX, Searcher.analyzer(), Searcher.similarity());
         }
         if (mode.equals("search") || mode.equals("all")) {
             Searcher.run(TOPICS, INDEX, RUN);
@@ -66,6 +84,16 @@ public class Main {
 
         Parser.parseFolder(latimes, Parser::parseLATimes, docs::add);
         System.out.println("after latimes: " + docs.size());
+    }
+
+    private static Path indexPath(Analyzer analyzer, Similarity similarity) {
+        return Paths.get("index", analyzer.getClass().getSimpleName() + "_" + similarity.getClass().getSimpleName());
+    }
+
+    private static long sizeOf(Path dir) throws IOException {
+        try (Stream<Path> files = Files.walk(dir)) {
+            return files.filter(Files::isRegularFile).mapToLong(p -> p.toFile().length()).sum();
+        }
     }
 }
 
