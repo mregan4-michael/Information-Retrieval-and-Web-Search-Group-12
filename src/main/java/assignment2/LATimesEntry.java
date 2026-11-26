@@ -23,7 +23,7 @@ public record LATimesEntry(
             docNo,
             "latimes",
             headline,
-            text,
+            text + " " + subject + " " + graphic,   // subject index terms and photo captions are useful text too
             date
         );
     }

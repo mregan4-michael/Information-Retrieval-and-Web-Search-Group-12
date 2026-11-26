@@ -1,0 +1,95 @@
+package assignment2;
+
+import java.io.IOException;
+import java.util.LinkedHashMap;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.regex.Pattern;
+
+import org.apache.lucene.analysis.Analyzer;
+import org.apache.lucene.index.Term;
+import org.apache.lucene.search.BooleanClause;
+import org.apache.lucene.search.BooleanQuery;
+import org.apache.lucene.search.BoostQuery;
+import org.apache.lucene.search.CombinedFieldQuery;
+import org.apache.lucene.search.Query;
+import org.apache.lucene.search.TermQuery;
+
+public class QueryBuilder {
+
+    // Words that describe what a relevant document looks like rather than the topic itself
+    static final Set<String> FILLER = Set.of(
+        "document", "documents", "relevant", "identify", "discuss", "describe",
+        "mention", "information", "find", "report", "reports", "item", "items",
+        "include", "including", "specific", "particular", "considered",
+        "what", "which", "how", "also", "must", "any", "contain", "provide", "discussion",
+        "discussions", "describing", "pertaining", "instances", "actual", "deemed", "interest",
+        "focus", "may", "would", "should", "etc", "eg", "ie"
+    );
+
+    private static final Pattern SENTENCE = Pattern.compile("[.;]");
+    private static final Pattern NEGATIVE = Pattern.compile("(?i)\\bnot\\b.*\\b(relevant|of interest)\\b|irrelevant|non-?relevant");
+
+    // Term -> weight from the title, description and the positive part of the narrative, summing to 1
+    static Map<String, Float> termWeights(Topic topic, Analyzer analyzer, SearchEngine.Settings settings) throws IOException {
+        Map<String, Float> weights = new LinkedHashMap<>();
+        add(weights, analyzer, topic.title(), settings.titleWeight());
+        add(weights, analyzer, removeFiller(topic.description()), settings.descWeight());
+        add(weights, analyzer, removeFiller(relevantNarrative(topic.narrative())), settings.narrWeight());
+        return normalise(weights);
+    }
+
+    // Narrative sentences that say what is not relevant would only pull those documents up, so they are dropped
+    static String relevantNarrative(String narrative) {
+        StringBuilder sb = new StringBuilder();
+        for (String sentence : SENTENCE.split(narrative)) {
+            if (!NEGATIVE.matcher(sentence).find()) sb.append(sentence).append(' ');
+        }
+        return sb.toString().trim();
+    }
+
+    static Query toQuery(Map<String, Float> weights, SearchEngine.Settings settings) {
+        BooleanQuery.Builder builder = new BooleanQuery.Builder();
+        for (Map.Entry<String, Float> e : weights.entrySet()) {
+            if (settings.combinedFields()) {
+                // BM25F: title and body counts are merged before saturation
+                Query combined = new CombinedFieldQuery.Builder(e.getKey())
+                    .addField("title", settings.titleBoost())
+                    .addField("body")
+                    .build();
+                builder.add(new BoostQuery(combined, e.getValue()), BooleanClause.Occur.SHOULD);
+            } else {
+                Query title = new TermQuery(new Term("title", e.getKey()));
+                Query body = new TermQuery(new Term("body", e.getKey()));
+                builder.add(new BoostQuery(title, e.getValue() * settings.titleBoost()), BooleanClause.Occur.SHOULD);
+                builder.add(new BoostQuery(body, e.getValue()), BooleanClause.Occur.SHOULD);
+            }
+        }
+        return builder.build();
+    }
+
+    static Map<String, Float> normalise(Map<String, Float> weights) {
+        float total = 0;
+        for (float w : weights.values()) total += w;
+        Map<String, Float> normalised = new LinkedHashMap<>();
+        for (Map.Entry<String, Float> e : weights.entrySet()) normalised.put(e.getKey(), e.getValue() / total);
+        return normalised;
+    }
+
+    private static void add(Map<String, Float> weights, Analyzer analyzer, String text, float weight) throws IOException {
+        if (weight <= 0 || text.isBlank()) return;
+        for (String term : SearchEngine.analyze(analyzer, text)) {
+            weights.merge(term, weight, Float::sum);
+        }
+    }
+
+    private static String removeFiller(String text) {
+        StringBuilder sb = new StringBuilder();
+        for (String word : text.split("\\s+")) {
+            String bare = word.toLowerCase(Locale.ROOT).replaceAll("[^a-z]", "");
+            if (!FILLER.contains(bare)) sb.append(word).append(' ');
+        }
+        return sb.toString();
+    }
+}

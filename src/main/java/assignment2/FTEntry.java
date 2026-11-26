@@ -22,7 +22,7 @@ public record FTEntry(
         return new Entry(
             docNo,
             "ft",
-            headline,
+            headline.replaceFirst("^FT\\s+\\d+\\s+[A-Z]+\\s+\\d+\\s*/\\s*", ""),   // drops the "FT  14 MAY 91 /" prefix
             text,
             date
         );
