@@ -1,0 +1,19 @@
+target/
+index/
+index_dense/
+embeddings/
+.venv/
+__pycache__/
+.DS_Store
+
+# Dataset, topics and trec_eval are downloaded separately (see README)
+data/
+Assignment Two/
+topics.txt
+trec_eval-*/
+
+# Only the submitted run and its cached reranker scores are kept
+runs/*
+!runs/final.run
+rerank/*
+!rerank/scores_bge-reranker-v2-m3_td_p150s75m20.tsv

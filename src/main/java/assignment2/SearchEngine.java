@@ -45,10 +45,32 @@ public class SearchEngine {
      */
     public enum SearchType {
         BASIC,
-        PRF 
+        PRF,
+        WEIGHTED,
+        RM3
     }
-    
+
+    // Query weights, field weighting and RM3 feedback settings for the topic searches
+    record Settings(float titleWeight, float descWeight, float narrWeight, float titleBoost, boolean combinedFields,
+                    int fbDocs, int fbTerms, float lambda, float gate) {
+
+        Settings withQuery(float titleWeight, float narrWeight, float titleBoost, boolean combinedFields) {
+            return new Settings(titleWeight, descWeight, narrWeight, titleBoost, combinedFields, fbDocs, fbTerms, lambda, gate);
+        }
+
+        Settings withFeedback(int fbDocs, int fbTerms, float lambda) {
+            return new Settings(titleWeight, descWeight, narrWeight, titleBoost, combinedFields, fbDocs, fbTerms, lambda, gate);
+        }
+
+        Settings withGate(float gate) {
+            return new Settings(titleWeight, descWeight, narrWeight, titleBoost, combinedFields, fbDocs, fbTerms, lambda, gate);
+        }
+    }
+
+    static final Settings DEFAULTS = new Settings(2f, 1f, 0.5f, 2f, true, 10, 30, 0.5f, 0f);
+
     public static void search(SearchType searchType ,Path indexPath, List<Entry> queries, boolean querySet, Analyzer analyzer, Similarity similarity, Path outputPath, float titleBoost, float bodyBoost) throws Exception{
+        if (outputPath.getParent() != null) Files.createDirectories(outputPath.getParent());
         try (FSDirectory directory = FSDirectory.open(indexPath);
             DirectoryReader reader = DirectoryReader.open(directory);
             PrintWriter output = new PrintWriter(Files.newBufferedWriter(outputPath))) {
@@ -67,11 +89,12 @@ public class SearchEngine {
             
             if (querySet) {
                 switch (searchType) {
-                    case BASIC -> searchEntryQuerySet(queries, parser, searcher, output);
+                    case BASIC -> searchEntryQuerySet(queries, parser, searcher, output, runTag(outputPath));
                     case PRF -> {
                         List<Query> expanded = getPseudoRelevanceFeedbackQueries(PRF_K, PRF_M, queries, analyzer, reader, parser, searcher, PRF_EXPANSION_BOOST);
-                            searchQuerySet(expanded, parser, searcher, output);
+                            searchQuerySet(expanded, queries, searcher, output, runTag(outputPath));
                     }
+                    default -> throw new IllegalArgumentException(searchType + " needs searchTopics");
                 }
             } else {
                 searchQuery(queries.get(0), analyzer, parser, searcher, output);
@@ -102,28 +125,46 @@ public class SearchEngine {
         return expandedQueries;
     }
 
-    public static void searchQuerySet(List<Query> queries, MultiFieldQueryParser parser, IndexSearcher searcher, PrintWriter output) throws Exception {
+    public static void searchQuerySet(List<Query> queries, List<Entry> topics, IndexSearcher searcher, PrintWriter output, String tag) throws Exception {
         for (int i=0;i<queries.size();i++){
-                searchQuery(queries.get(i), searcher, output, i+1);
+                searchQuery(queries.get(i), searcher, output, topics.get(i).id(), tag);
             }
     }
 
-    public static void searchEntryQuerySet(List<Entry> queries, MultiFieldQueryParser parser, IndexSearcher searcher, PrintWriter output) throws Exception {
+    public static void searchEntryQuerySet(List<Entry> queries, MultiFieldQueryParser parser, IndexSearcher searcher, PrintWriter output, String tag) throws Exception {
         for (int i=0;i<queries.size();i++){
             Query query = buildQuery(queries.get(i), parser);
-            searchQuery(query, searcher, output, i + 1);
+            searchQuery(query, searcher, output, queries.get(i).id(), tag);
         }
     }
 
-    public static void searchQuery(Query query, IndexSearcher searcher, PrintWriter output, int queryNumber) throws Exception {
-    TopDocs results = searcher.search(query, 50);
-    int rank = 1;
-
-    for (ScoreDoc hit : results.scoreDocs) {
-        String docId = searcher.storedFields().document(hit.doc).get("id");
-        output.printf(Locale.US, "%d Q0 %s %d %.6f lucene%n", queryNumber, docId, rank++, hit.score);
+    // Writes the top 1000 hits under the topic number so trec_eval can match them to the qrels
+    public static void searchQuery(Query query, IndexSearcher searcher, PrintWriter output, String topicNumber, String tag) throws Exception {
+        writeRun(output, topicNumber, hits(searcher, query), tag);
     }
-}
+
+    // Topic searches using the weighted title/description/narrative query, optionally expanded with RM3
+    public static void searchTopics(SearchType searchType, Path indexPath, List<Topic> topics, Analyzer analyzer, Similarity similarity, Path outputPath, Settings settings) throws Exception {
+        if (outputPath.getParent() != null) Files.createDirectories(outputPath.getParent());
+        try (FSDirectory directory = FSDirectory.open(indexPath);
+            DirectoryReader reader = DirectoryReader.open(directory);
+            PrintWriter output = new PrintWriter(Files.newBufferedWriter(outputPath))) {
+            IndexSearcher searcher = new IndexSearcher(reader);
+            searcher.setSimilarity(similarity);
+
+            for (Topic topic : topics) {
+                Map<String, Float> weights = QueryBuilder.termWeights(topic, analyzer, settings);
+                if (searchType == SearchType.RM3) {
+                    weights = RelevanceModel.expand(weights, QueryBuilder.toQuery(weights, settings), searcher, analyzer, settings);
+                }
+                searchQuery(QueryBuilder.toQuery(weights, settings), searcher, output, topic.number(), runTag(outputPath));
+            }
+        }
+    }
+
+    private static String runTag(Path outputPath) {
+        return outputPath.getFileName().toString().replace(".run", "");
+    }
 
     public static void searchQuery(Entry queryObject, Analyzer analyzer, MultiFieldQueryParser parser, IndexSearcher searcher, PrintWriter output) throws Exception {
         String queryText = queryText(queryObject);
@@ -200,7 +241,7 @@ public class SearchEngine {
     }
 
 
-    private static List<String> analyze(Analyzer analyzer, String text) throws IOException {
+    static List<String> analyze(Analyzer analyzer, String text) throws IOException {
         List<String> tokens = new ArrayList<>();
         try (TokenStream stream = analyzer.tokenStream("body", new StringReader(text))) { // Token stream with analyser
             CharTermAttribute attribute = stream.addAttribute(CharTermAttribute.class); // Text of token

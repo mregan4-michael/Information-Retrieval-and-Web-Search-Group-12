@@ -1,16 +1,17 @@
 package assignment2;
 
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.stream.Stream;
-import org.apache.lucene.search.Query;
 
 
 import org.apache.lucene.analysis.Analyzer;
+import org.apache.lucene.analysis.custom.CustomAnalyzer;
 import org.apache.lucene.analysis.en.EnglishAnalyzer;
 import org.apache.lucene.search.similarities.BM25Similarity;
 import org.apache.lucene.search.similarities.Similarity;
@@ -25,39 +26,46 @@ public class Main {
     private static final Path TOPICS = Paths.get("topics.txt");
     private static final Path DENSE_RUN = Paths.get("runs", Hybrid.DENSE_TAG + ".run");
     private static final Path HYBRID_RUN = Paths.get("runs", Hybrid.HYBRID_TAG + ".run");
+    private static final Path RERANK = Paths.get("rerank");
+
+    private static final List<String> MODES = List.of("parse", "index", "search", "search-prf", "search-weighted", "search-rm3", "all",
+        "tune", "candidates", "export", "denseindex", "hybrid");
 
     private static final List<Similarity> SIMILARITIES = List.of(
-        new BM25Similarity(1.2f, 0.75f)
+        new BM25Similarity(0.9f, 0.6f)     // tuned on topics 401-425 (default 1.2, 0.75)
     );
 
     private static final List<Analyzer> ANALYZERS = List.of(
-        new EnglishAnalyzer()
+        new EnglishAnalyzer(),
+        kstemAnalyzer()
     );
+
+    record Trial(String name, SearchEngine.SearchType type, Similarity similarity, SearchEngine.Settings settings) {}
 
 
     public static void main(String[] args) throws Exception {
         String mode = args.length > 0 ? args[0] : "all";
+        if (!MODES.contains(mode)) {
+            throw new IllegalArgumentException("unknown mode " + mode + ", expected one of " + String.join(", ", MODES));
+        }
 
         if (mode.equals("parse")) {
             parseOnly();
         }
         if (mode.equals("index") || mode.equals("all")) {
             for (Analyzer analyzer : ANALYZERS) {
-                for (Similarity similarity : SIMILARITIES) {
-                    Path indexPath = indexPath(analyzer, similarity);
-                    System.out.println("building " + indexPath);
-                    Indexer.buildIndex(COLLECTION, indexPath, analyzer, similarity);
-                    System.out.printf("%s: %.1f MB%n", indexPath, sizeOf(indexPath) / (1024.0 * 1024.0));
-                }
+                Path indexPath = indexPath(analyzer);
+                System.out.println("building " + indexPath);
+                Indexer.buildIndex(COLLECTION, indexPath, analyzer, SIMILARITIES.get(0));
+                System.out.printf("%s: %.1f MB%n", indexPath, sizeOf(indexPath) / (1024.0 * 1024.0));
             }
         }
         if (mode.equals("search") || mode.equals("all")) {
             List<Entry> queries = Parser.parseQueries(TOPICS);
             for (Analyzer analyzer : ANALYZERS) {
                 for (Similarity similarity : SIMILARITIES) {
-                    Path index = indexPath(analyzer, similarity);
-                    Path run = Paths.get("runs", index.getFileName() + "_basic.run");
-                    SearchEngine.search(SearchEngine.SearchType.BASIC, index, queries, true, analyzer, similarity, run, 1.0f, 1.0f);
+                    Path run = runPath(analyzer, similarity, "basic");
+                    SearchEngine.search(SearchEngine.SearchType.BASIC, indexPath(analyzer), queries, true, analyzer, similarity, run, 1.0f, 1.0f);
                 }
             }
         }
@@ -65,11 +73,25 @@ public class Main {
             List<Entry> queries = Parser.parseQueries(TOPICS);
             for (Analyzer analyzer : ANALYZERS) {
                 for (Similarity similarity : SIMILARITIES) {
-                    Path index = indexPath(analyzer, similarity);
-                    Path run = Paths.get("runs", index.getFileName() + "_prf.run");
-                    SearchEngine.search(SearchEngine.SearchType.PRF, index, queries, true, analyzer, similarity, run, 1.0f, 1.0f);
+                    Path run = runPath(analyzer, similarity, "prf");
+                    SearchEngine.search(SearchEngine.SearchType.PRF, indexPath(analyzer), queries, true, analyzer, similarity, run, 1.0f, 1.0f);
                 }
             }
+        }
+        if (mode.equals("search-weighted") || mode.equals("all")) {
+            searchTopics(SearchEngine.SearchType.WEIGHTED, "weighted");
+        }
+        if (mode.equals("search-rm3") || mode.equals("all")) {
+            searchTopics(SearchEngine.SearchType.RM3, "rm3");
+        }
+        if (mode.equals("tune")) {
+            tune(args.length > 1 ? args[1] : "query", ANALYZERS.get(args.length > 2 ? Integer.parseInt(args[2]) : 0));
+        }
+        if (mode.equals("candidates")) {
+            // Text of the top documents of a run for the Python reranker
+            Path run = Paths.get(args.length > 1 ? args[1] : "runs/EnglishAnalyzer_BM25Similarity_rm3.run");
+            int depth = args.length > 2 ? Integer.parseInt(args[2]) : 1000;
+            Exporter.exportCandidates(indexPath(ANALYZERS.get(0)), run, depth, TOPICS, RERANK);
         }
         if (mode.equals("export")) {
             Exporter.export(COLLECTION, EMBEDDINGS);
@@ -80,8 +102,65 @@ public class Main {
         if (mode.equals("hybrid")) {
             Analyzer analyzer = ANALYZERS.get(0);
             Similarity similarity = SIMILARITIES.get(0);
-            Hybrid.run(TOPICS, indexPath(analyzer, similarity), DENSE_INDEX, EMBEDDINGS, DENSE_RUN, HYBRID_RUN, analyzer, similarity);
+            Hybrid.run(TOPICS, indexPath(analyzer), DENSE_INDEX, EMBEDDINGS, DENSE_RUN, HYBRID_RUN, analyzer, similarity);
         }
+    }
+
+    private static void searchTopics(SearchEngine.SearchType type, String suffix) throws Exception {
+        List<Topic> topics = Parser.parseTopic(TOPICS);
+        for (Analyzer analyzer : ANALYZERS) {
+            for (Similarity similarity : SIMILARITIES) {
+                Path run = runPath(analyzer, similarity, suffix);
+                SearchEngine.searchTopics(type, indexPath(analyzer), topics, analyzer, similarity, run, SearchEngine.DEFAULTS);
+                System.out.println("wrote " + run);
+            }
+        }
+    }
+
+    // One run per setting in runs/tune/<analyzer>/<stage>/, scored afterwards with scripts/evaluate.py
+    private static void tune(String stage, Analyzer analyzer) throws Exception {
+        List<Topic> topics = Parser.parseTopic(TOPICS);
+        SearchEngine.Settings d = SearchEngine.DEFAULTS;
+        Similarity bm25 = SIMILARITIES.get(0);
+        List<Trial> trials = new ArrayList<>();
+
+        switch (stage) {
+            case "query" -> {
+                for (float title : new float[]{1, 2, 3, 4})
+                    for (float narr : new float[]{0, 0.25f, 0.5f, 1})
+                        for (float titleBoost : new float[]{1, 2})
+                            for (boolean bm25f : new boolean[]{false, true})
+                                trials.add(new Trial("t" + title + "_n" + narr + "_tb" + titleBoost + (bm25f ? "_bm25f" : "_fields"),
+                                    SearchEngine.SearchType.WEIGHTED, bm25, d.withQuery(title, narr, titleBoost, bm25f)));
+            }
+            case "bm25" -> {
+                for (float k1 : new float[]{0.6f, 0.9f, 1.2f, 1.5f, 1.8f})
+                    for (float b : new float[]{0.3f, 0.4f, 0.5f, 0.6f, 0.75f})
+                        trials.add(new Trial("k1_" + k1 + "_b_" + b, SearchEngine.SearchType.WEIGHTED, new BM25Similarity(k1, b), d));
+            }
+            case "rm3" -> {
+                for (int docs : new int[]{5, 10, 20})
+                    for (int terms : new int[]{10, 20, 30, 50})
+                        for (float lambda : new float[]{0.3f, 0.5f, 0.7f})
+                            trials.add(new Trial("d" + docs + "_t" + terms + "_l" + lambda,
+                                SearchEngine.SearchType.RM3, bm25, d.withFeedback(docs, terms, lambda)));
+            }
+            case "gate" -> {
+                for (float gate : new float[]{0, 0.3f, 0.4f, 0.5f, 0.6f, 0.7f, 0.8f})
+                    trials.add(new Trial("g" + gate, SearchEngine.SearchType.RM3, bm25, d.withGate(gate)));
+            }
+            default -> throw new IllegalArgumentException("unknown tuning stage " + stage);
+        }
+
+        trials.parallelStream().forEach(trial -> {
+            try {
+                Path run = Paths.get("runs", "tune", analyzer.getClass().getSimpleName(), stage, trial.name() + ".run");
+                SearchEngine.searchTopics(trial.type(), indexPath(analyzer), topics, analyzer, trial.similarity(), run, trial.settings());
+            } catch (Exception e) {
+                throw new RuntimeException(e);
+            }
+        });
+        System.out.println("wrote " + trials.size() + " runs to runs/tune/" + analyzer.getClass().getSimpleName() + "/" + stage);
     }
 
     private static void parseOnly() throws Exception {
@@ -106,8 +185,28 @@ public class Main {
         System.out.println("after latimes: " + docs.size());
     }
 
-    private static Path indexPath(Analyzer analyzer, Similarity similarity) {
-        return Paths.get("index", analyzer.getClass().getSimpleName() + "_" + similarity.getClass().getSimpleName());
+    // StandardTokenizer, Snowball stop words and the lighter Krovetz stemmer instead of Porter
+    private static Analyzer kstemAnalyzer() {
+        try {
+            return CustomAnalyzer.builder()
+                .withTokenizer("standard")
+                .addTokenFilter("englishPossessive")
+                .addTokenFilter("lowercase")
+                .addTokenFilter("stop", "words", "org/apache/lucene/analysis/snowball/english_stop.txt", "format", "snowball")
+                .addTokenFilter("kStem")
+                .build();
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
+
+    // Similarity only matters at search time here (BM25 and the others share the same length norms), so one index per analyzer
+    private static Path indexPath(Analyzer analyzer) {
+        return INDEX.resolve(analyzer.getClass().getSimpleName());
+    }
+
+    private static Path runPath(Analyzer analyzer, Similarity similarity, String suffix) {
+        return Paths.get("runs", analyzer.getClass().getSimpleName() + "_" + similarity.getClass().getSimpleName() + "_" + suffix + ".run");
     }
 
     private static long sizeOf(Path dir) throws IOException {
@@ -116,4 +215,3 @@ public class Main {
         }
     }
 }
-
