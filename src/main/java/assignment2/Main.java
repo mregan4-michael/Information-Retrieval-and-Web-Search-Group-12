@@ -111,7 +111,7 @@ public class Main {
         for (Analyzer analyzer : ANALYZERS) {
             for (Similarity similarity : SIMILARITIES) {
                 Path run = runPath(analyzer, similarity, suffix);
-                SearchEngine.searchTopics(type, indexPath(analyzer), topics, analyzer, similarity, run, SearchEngine.DEFAULTS);
+                SearchEngine.searchTopics(type, indexPath(analyzer), topics, analyzer, similarity, run, SearchEngine.DEFAULTS, SearchEngine.TOP_K);
                 System.out.println("wrote " + run);
             }
         }
@@ -155,7 +155,7 @@ public class Main {
         trials.parallelStream().forEach(trial -> {
             try {
                 Path run = Paths.get("runs", "tune", analyzer.getClass().getSimpleName(), stage, trial.name() + ".run");
-                SearchEngine.searchTopics(trial.type(), indexPath(analyzer), topics, analyzer, trial.similarity(), run, trial.settings());
+                SearchEngine.searchTopics(trial.type(), indexPath(analyzer), topics, analyzer, trial.similarity(), run, trial.settings(), SearchEngine.TOP_K);
             } catch (Exception e) {
                 throw new RuntimeException(e);
             }

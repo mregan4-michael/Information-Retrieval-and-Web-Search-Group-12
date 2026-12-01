@@ -147,7 +147,7 @@ public class Parser{
     private static final Pattern DESC = Pattern.compile("Description:(.*?)<narr>", Pattern.DOTALL);
     private static final Pattern NARR = Pattern.compile("Narrative:(.*)", Pattern.DOTALL);
 
-    static List<Topic> parseTopic(Path file) throws IOException {
+    public static List<Topic> parseTopic(Path file) throws IOException {
         String content = Files.readString(file, StandardCharsets.ISO_8859_1);
         List<Topic> topics = new ArrayList<>();
 
@@ -221,7 +221,15 @@ public class Parser{
         }
 
         for (Path file : files) {
-            for (SourceEntry entry : parser.parse(file)) {
+            List<? extends SourceEntry> entries;
+            try {
+                entries = parser.parse(file);
+            } catch (IOException | RuntimeException e) {
+                // One unreadable file shouldn't stop the whole index
+                System.err.println("skipped " + file + ": " + e);
+                continue;
+            }
+            for (SourceEntry entry : entries) {
                 sink.accept(entry.toEntry());
             }
         }
