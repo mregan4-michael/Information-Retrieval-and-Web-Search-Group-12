@@ -6,14 +6,21 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.stream.Stream;
 
 
 import org.apache.lucene.analysis.Analyzer;
 import org.apache.lucene.analysis.custom.CustomAnalyzer;
 import org.apache.lucene.analysis.en.EnglishAnalyzer;
+import org.apache.lucene.search.similarities.AfterEffectL;
 import org.apache.lucene.search.similarities.BM25Similarity;
+import org.apache.lucene.search.similarities.BasicModelIn;
+import org.apache.lucene.search.similarities.DFRSimilarity;
+import org.apache.lucene.search.similarities.LMJelinekMercerSimilarity;
+import org.apache.lucene.search.similarities.NormalizationH2;
 import org.apache.lucene.search.similarities.Similarity;
 
 
@@ -28,19 +35,22 @@ public class Main {
     private static final Path HYBRID_RUN = Paths.get("runs", Hybrid.HYBRID_TAG + ".run");
     private static final Path RERANK = Paths.get("rerank");
 
-    private static final List<String> MODES = List.of("parse", "index", "search", "search-prf", "search-weighted", "search-rm3", "all",
+    private static final List<String> MODES = List.of("parse", "index", "search", "search-prf", "search-weighted", "search-rm3", "search-fusion", "all",
         "tune", "candidates", "export", "denseindex", "hybrid");
 
     private static final List<Similarity> SIMILARITIES = List.of(
         new BM25Similarity(0.9f, 0.6f)     // tuned on topics 401-425 (default 1.2, 0.75)
     );
 
+    private static final Similarity DFR = new DFRSimilarity(new BasicModelIn(), new AfterEffectL(), new NormalizationH2());
+    private static final Similarity LMJM = new LMJelinekMercerSimilarity(0.7f);
+
     private static final List<Analyzer> ANALYZERS = List.of(
         new EnglishAnalyzer(),
         kstemAnalyzer()
     );
 
-    record Trial(String name, SearchEngine.SearchType type, Similarity similarity, SearchEngine.Settings settings) {}
+    record Trial(String name, SearchEngine.SearchType type, List<Similarity> similarities, SearchEngine.Settings settings) {}
 
 
     public static void main(String[] args) throws Exception {
@@ -83,6 +93,16 @@ public class Main {
         }
         if (mode.equals("search-rm3") || mode.equals("all")) {
             searchTopics(SearchEngine.SearchType.RM3, "rm3");
+        }
+        if (mode.equals("search-fusion")) {
+            // Clause-level narrative, RM3 per model, CombSUM over BM25, DFR and LM-JM
+            List<Topic> topics = Parser.parseTopic(TOPICS);
+            for (Analyzer analyzer : ANALYZERS) {
+                Path run = Paths.get("runs", analyzer.getClass().getSimpleName() + "_Fusion_rm3.run");
+                SearchEngine.searchTopics(SearchEngine.SearchType.RM3, indexPath(analyzer), topics, analyzer,
+                    List.of(SIMILARITIES.get(0), DFR, LMJM), run, SearchEngine.DEFAULTS.withClauses(true));
+                System.out.println("wrote " + run);
+            }
         }
         if (mode.equals("tune")) {
             tune(args.length > 1 ? args[1] : "query", ANALYZERS.get(args.length > 2 ? Integer.parseInt(args[2]) : 0));
@@ -131,23 +151,37 @@ public class Main {
                         for (float titleBoost : new float[]{1, 2})
                             for (boolean bm25f : new boolean[]{false, true})
                                 trials.add(new Trial("t" + title + "_n" + narr + "_tb" + titleBoost + (bm25f ? "_bm25f" : "_fields"),
-                                    SearchEngine.SearchType.WEIGHTED, bm25, d.withQuery(title, narr, titleBoost, bm25f)));
+                                    SearchEngine.SearchType.WEIGHTED, List.of(bm25), d.withQuery(title, narr, titleBoost, bm25f)));
             }
             case "bm25" -> {
                 for (float k1 : new float[]{0.6f, 0.9f, 1.2f, 1.5f, 1.8f})
                     for (float b : new float[]{0.3f, 0.4f, 0.5f, 0.6f, 0.75f})
-                        trials.add(new Trial("k1_" + k1 + "_b_" + b, SearchEngine.SearchType.WEIGHTED, new BM25Similarity(k1, b), d));
+                        trials.add(new Trial("k1_" + k1 + "_b_" + b, SearchEngine.SearchType.WEIGHTED, List.of(new BM25Similarity(k1, b)), d));
             }
             case "rm3" -> {
                 for (int docs : new int[]{5, 10, 20})
                     for (int terms : new int[]{10, 20, 30, 50})
                         for (float lambda : new float[]{0.3f, 0.5f, 0.7f})
                             trials.add(new Trial("d" + docs + "_t" + terms + "_l" + lambda,
-                                SearchEngine.SearchType.RM3, bm25, d.withFeedback(docs, terms, lambda)));
+                                SearchEngine.SearchType.RM3, List.of(bm25), d.withFeedback(docs, terms, lambda)));
             }
             case "gate" -> {
                 for (float gate : new float[]{0, 0.3f, 0.4f, 0.5f, 0.6f, 0.7f, 0.8f})
-                    trials.add(new Trial("g" + gate, SearchEngine.SearchType.RM3, bm25, d.withGate(gate)));
+                    trials.add(new Trial("g" + gate, SearchEngine.SearchType.RM3, List.of(bm25), d.withGate(gate)));
+            }
+            case "fusion" -> {
+                Map<String, List<Similarity>> models = new LinkedHashMap<>();
+                models.put("bm25", List.of(bm25));
+                models.put("dfr", List.of(DFR));
+                models.put("lmjm", List.of(LMJM));
+                models.put("bm25+dfr", List.of(bm25, DFR));
+                models.put("bm25+lmjm", List.of(bm25, LMJM));
+                models.put("dfr+lmjm", List.of(DFR, LMJM));
+                models.put("bm25+dfr+lmjm", List.of(bm25, DFR, LMJM));
+                for (Map.Entry<String, List<Similarity>> m : models.entrySet())
+                    for (boolean clauses : new boolean[]{false, true})
+                        trials.add(new Trial(m.getKey() + (clauses ? "_clause" : "_sentence"),
+                            SearchEngine.SearchType.RM3, m.getValue(), d.withClauses(clauses)));
             }
             default -> throw new IllegalArgumentException("unknown tuning stage " + stage);
         }
@@ -155,7 +189,7 @@ public class Main {
         trials.parallelStream().forEach(trial -> {
             try {
                 Path run = Paths.get("runs", "tune", analyzer.getClass().getSimpleName(), stage, trial.name() + ".run");
-                SearchEngine.searchTopics(trial.type(), indexPath(analyzer), topics, analyzer, trial.similarity(), run, trial.settings());
+                SearchEngine.searchTopics(trial.type(), indexPath(analyzer), topics, analyzer, trial.similarities(), run, trial.settings());
             } catch (Exception e) {
                 throw new RuntimeException(e);
             }
