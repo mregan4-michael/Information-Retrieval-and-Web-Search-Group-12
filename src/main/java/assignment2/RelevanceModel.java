@@ -20,7 +20,11 @@ public class RelevanceModel {
     private static final double MAX_DF = 0.1;      // words in more than 10% of documents carry little topical evidence
 
     static Map<String, Float> expand(Map<String, Float> query, Query firstPass, IndexSearcher searcher, Analyzer analyzer, SearchEngine.Settings settings) throws IOException {
-        ScoreDoc[] top = searcher.search(firstPass, settings.fbDocs()).scoreDocs;
+        return expand(query, searcher.search(firstPass, settings.fbDocs()).scoreDocs, searcher, analyzer, settings);
+    }
+
+    // Same, but with the feedback docs already picked (the shared feedback from the fused first pass)
+    static Map<String, Float> expand(Map<String, Float> query, ScoreDoc[] top, IndexSearcher searcher, Analyzer analyzer, SearchEngine.Settings settings) throws IOException {
         if (top.length == 0) return query;
 
         double totalScore = 0;
@@ -28,6 +32,7 @@ public class RelevanceModel {
 
         // RM1: P(w|R) = sum over feedback docs of P(d|q) * tf(w,d) / |d|
         Map<String, Double> rm1 = new HashMap<>();
+        Map<String, Integer> docCount = new HashMap<>();     // how many feedback docs each word shows up in
         double coverage = 0;
         for (ScoreDoc hit : top) {
             Document doc = searcher.storedFields().document(hit.doc);
@@ -41,6 +46,7 @@ public class RelevanceModel {
             double docWeight = hit.score / totalScore;
             for (Map.Entry<String, Integer> e : tf.entrySet()) {
                 rm1.merge(e.getKey(), docWeight * e.getValue() / tokens.size(), Double::sum);
+                docCount.merge(e.getKey(), 1, Integer::sum);
             }
 
             int matched = 0;
@@ -59,6 +65,7 @@ public class RelevanceModel {
             .toList();
         for (Map.Entry<String, Double> e : ranked) {
             if (feedback.size() >= settings.fbTerms()) break;
+            if (docCount.get(e.getKey()) < settings.minDocs()) continue;     // a word from a single doc is often that doc's own topic
             if (!useful(e.getKey(), searcher, numDocs)) continue;
             feedback.put(e.getKey(), e.getValue().floatValue());
         }

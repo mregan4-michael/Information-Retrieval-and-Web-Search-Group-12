@@ -1,7 +1,9 @@
 package assignment2;
 
 import java.io.IOException;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
@@ -9,6 +11,9 @@ import java.util.regex.Pattern;
 
 import org.apache.lucene.analysis.Analyzer;
 import org.apache.lucene.index.Term;
+import org.apache.lucene.queries.spans.SpanNearQuery;
+import org.apache.lucene.queries.spans.SpanQuery;
+import org.apache.lucene.queries.spans.SpanTermQuery;
 import org.apache.lucene.search.BooleanClause;
 import org.apache.lucene.search.BooleanQuery;
 import org.apache.lucene.sandbox.search.CombinedFieldQuery;
@@ -64,6 +69,35 @@ public class QueryBuilder {
             }
         }
         return sb.toString().trim();
+    }
+
+    // Neighbouring words of the title and description ("peace talks", "automobile tires") for the proximity clauses
+    static List<String[]> pairs(Topic topic, Analyzer analyzer, SearchEngine.Settings settings) throws IOException {
+        List<String[]> pairs = new ArrayList<>();
+        if (settings.proximity() <= 0) return pairs;
+        for (String text : new String[]{topic.title(), removeFiller(topic.description())}) {
+            List<String> words = SearchEngine.analyze(analyzer, text);
+            for (int i = 0; i + 1 < words.size(); i++) {
+                if (!words.get(i).equals(words.get(i + 1))) pairs.add(new String[]{words.get(i), words.get(i + 1)});
+            }
+        }
+        return pairs;
+    }
+
+    // Term query plus a small bonus when a pair shows up as a phrase (one word gap allowed) or within 8 words,
+    // like the ordered and unordered windows of the sequential dependence model (Metzler & Croft 2005)
+    static Query toQuery(Map<String, Float> weights, List<String[]> pairs, SearchEngine.Settings settings) {
+        Query terms = toQuery(weights, settings);
+        if (pairs.isEmpty()) return terms;
+        float each = settings.proximity() / pairs.size();
+        BooleanQuery.Builder builder = new BooleanQuery.Builder();
+        builder.add(new BoostQuery(terms, 1 - 2 * settings.proximity()), BooleanClause.Occur.SHOULD);
+        for (String[] pair : pairs) {
+            SpanQuery[] words = {new SpanTermQuery(new Term("body", pair[0])), new SpanTermQuery(new Term("body", pair[1]))};
+            builder.add(new BoostQuery(new SpanNearQuery(words, 1, true), each), BooleanClause.Occur.SHOULD);
+            builder.add(new BoostQuery(new SpanNearQuery(words, 6, false), each), BooleanClause.Occur.SHOULD);
+        }
+        return builder.build();
     }
 
     static Query toQuery(Map<String, Float> weights, SearchEngine.Settings settings) {
