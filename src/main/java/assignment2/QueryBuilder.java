@@ -19,7 +19,7 @@ import org.apache.lucene.util.BytesRef;
 
 public class QueryBuilder {
 
-    // Words that describe what a relevant document looks like rather than the topic itself
+    // Words about what a relevant doc looks like, not about the topic, so they're just noise in a query
     static final Set<String> FILLER = Set.of(
         "document", "documents", "relevant", "identify", "discuss", "describe",
         "mention", "information", "find", "report", "reports", "item", "items",
@@ -35,7 +35,7 @@ public class QueryBuilder {
     // Where a negative sentence can turn positive: "X is not relevant unless Y", "X is relevant, but Y is not relevant"
     private static final Pattern CLAUSE = Pattern.compile("(?i)(?=\\bunless\\b)|(?=\\bexcept (?:when|if|where)\\b)|,\\s*but\\b|\\bhowever\\b,?");
 
-    // Term -> weight from the title, description and the positive part of the narrative, summing to 1
+    // Term -> weight from the title, description and the useful bits of the narrative (weights add up to 1)
     static Map<String, Float> termWeights(Topic topic, Analyzer analyzer, SearchEngine.Settings settings) throws IOException {
         Map<String, Float> weights = new LinkedHashMap<>();
         add(weights, analyzer, topic.title(), settings.titleWeight());
@@ -44,7 +44,7 @@ public class QueryBuilder {
         return normalise(weights);
     }
 
-    // Narrative sentences that say what is not relevant would only pull those documents up, so they are dropped
+    // Sentences saying what's not relevant would just pull those docs up, so we drop them
     static String relevantNarrative(String narrative) {
         StringBuilder sb = new StringBuilder();
         for (String sentence : SENTENCE.split(narrative)) {
@@ -70,7 +70,7 @@ public class QueryBuilder {
         BooleanQuery.Builder builder = new BooleanQuery.Builder();
         for (Map.Entry<String, Float> e : weights.entrySet()) {
             if (settings.combinedFields()) {
-                // BM25F: title and body counts are merged before saturation
+                // BM25F: title and body counts get merged before saturation kicks in
                 Query combined = new CombinedFieldQuery.Builder()
                     .addTerm(new BytesRef(e.getKey()))
                     .addField("title", settings.titleBoost())

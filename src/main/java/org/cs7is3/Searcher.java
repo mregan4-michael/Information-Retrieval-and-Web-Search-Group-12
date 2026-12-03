@@ -8,10 +8,10 @@ import assignment2.SearchEngine;
 import assignment2.Topic;
 
 /**
- * Searches every topic and writes a TREC run file. Each topic becomes a weighted query
- * (title, description without filler words, positive narrative clauses), scored with
- * BM25F over title and body and expanded with RM3 pseudo-relevance feedback. This runs
- * under BM25, DFR and LM Jelinek-Mercer, and the three rankings are fused with CombSUM.
+ * Runs every topic and writes a TREC run file. Each topic gets turned into a weighted query
+ * (title, description minus the filler words, and the positive bits of the narrative),
+ * scored with BM25F over title and body and expanded with RM3. We do this with BM25, DFR
+ * and LM Jelinek-Mercer, then fuse the three rankings with CombSUM.
  */
 public class Searcher {
 

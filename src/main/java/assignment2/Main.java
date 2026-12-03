@@ -34,7 +34,7 @@ public class Main {
         "tune", "candidates", "export", "denseindex", "hybrid");
 
     private static final List<Similarity> SIMILARITIES = List.of(
-        new BM25Similarity(0.9f, 0.6f)     // tuned on topics 401-425 (default 1.2, 0.75)
+        new BM25Similarity(0.9f, 0.6f)     // tuned on 401-425, Lucene's default is 1.2, 0.75
     );
 
     private static final Similarity DFR = SearchEngine.DFR;
@@ -103,7 +103,7 @@ public class Main {
             tune(args.length > 1 ? args[1] : "query", ANALYZERS.get(args.length > 2 ? Integer.parseInt(args[2]) : 0));
         }
         if (mode.equals("candidates")) {
-            // Text of the top documents of a run for the Python reranker
+            // Dumps the text of a run's top docs so the Python reranker can score them
             Path run = Paths.get(args.length > 1 ? args[1] : "runs/EnglishAnalyzer_BM25Similarity_rm3.run");
             int depth = args.length > 2 ? Integer.parseInt(args[2]) : 1000;
             Exporter.exportCandidates(indexPath(ANALYZERS.get(0)), run, depth, TOPICS, RERANK);
@@ -132,7 +132,7 @@ public class Main {
         }
     }
 
-    // One run per setting in runs/tune/<analyzer>/<stage>/, scored afterwards with scripts/evaluate.py
+    // Writes one run per setting to runs/tune/<analyzer>/<stage>/, then scripts/evaluate.py scores them
     private static void tune(String stage, Analyzer analyzer) throws Exception {
         List<Topic> topics = Parser.parseTopic(TOPICS);
         SearchEngine.Settings d = SearchEngine.DEFAULTS;
@@ -214,7 +214,7 @@ public class Main {
         System.out.println("after latimes: " + docs.size());
     }
 
-    // StandardTokenizer, Snowball stop words and the lighter Krovetz stemmer instead of Porter
+    // Like EnglishAnalyzer, but with the Snowball stop list and the gentler Krovetz stemmer instead of Porter
     private static Analyzer kstemAnalyzer() {
         try {
             return CustomAnalyzer.builder()
@@ -229,7 +229,7 @@ public class Main {
         }
     }
 
-    // Similarity only matters at search time here (BM25 and the others share the same length norms), so one index per analyzer
+    // The similarity only matters at search time (BM25 and the others store the same length norms), so one index per analyzer is enough
     private static Path indexPath(Analyzer analyzer) {
         return INDEX.resolve(analyzer.getClass().getSimpleName());
     }

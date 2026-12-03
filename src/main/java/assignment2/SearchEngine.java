@@ -55,7 +55,7 @@ public class SearchEngine {
         RM3
     }
 
-    // Query weights, field weighting and RM3 feedback settings for the topic searches
+    // All the knobs for the topic searches: query weights, field weighting and the RM3 settings
     public record Settings(float titleWeight, float descWeight, float narrWeight, float titleBoost, boolean combinedFields,
                     int fbDocs, int fbTerms, float lambda, float gate, boolean clauses) {
 
@@ -79,7 +79,7 @@ public class SearchEngine {
 
     public static final Settings DEFAULTS = new Settings(2f, 1f, 0.5f, 2f, true, 10, 30, 0.5f, 0f, false);
 
-    // The two extra models fused with BM25 in the final first stage
+    // The two other models we fuse with BM25 for the final run
     public static final Similarity DFR = new DFRSimilarity(new BasicModelIn(), new AfterEffectL(), new NormalizationH2());
     public static final Similarity LMJM = new LMJelinekMercerSimilarity(0.7f);
 
@@ -152,7 +152,7 @@ public class SearchEngine {
         }
     }
 
-    // Writes the top 1000 hits under the topic number so trec_eval can match them to the qrels
+    // Uses the real topic number (401, 402...) and keeps 1000 hits, otherwise trec_eval can't match it to the qrels
     public static void searchQuery(Query query, IndexSearcher searcher, PrintWriter output, String topicNumber, String tag) throws Exception {
         writeRun(output, topicNumber, hits(searcher, query), tag);
     }
