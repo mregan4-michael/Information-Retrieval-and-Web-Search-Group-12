@@ -4,6 +4,7 @@ import java.io.IOException;
 import java.io.PrintWriter;
 import java.io.StringReader;
 import java.io.UncheckedIOException;
+import java.io.Writer;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -15,7 +16,6 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.stream.IntStream;
-import java.io.Writer;
 
 import org.apache.lucene.analysis.Analyzer;
 import org.apache.lucene.analysis.TokenStream;
@@ -171,7 +171,15 @@ public class SearchEngine {
     // Searches every topic with the weighted query (plus RM3 if asked).
     // Give it a few similarities and each one ranks on its own, then CombSUM merges the lists.
     // Topics run in parallel, the run file keeps their order
+
     public static void searchTopics(SearchType searchType, Path indexPath, List<Topic> topics, Analyzer analyzer, List<Similarity> similarities, Path outputPath, Settings settings, int numDocs) throws Exception {
+        searchTopics(searchType, indexPath, topics, analyzer, similarities, outputPath, settings, numDocs, Map.of(), 0f);
+    }
+
+    // Topic searches using the weighted title/description/narrative query, optionally mixed with MuGI passages
+    // and expanded with RM3. Several similarities give one ranking each (with its own feedback documents), fused with CombSUM
+    public static void searchTopics(SearchType searchType, Path indexPath, List<Topic> topics, Analyzer analyzer, List<Similarity> similarities, Path outputPath, Settings settings, int numDocs,
+                                    Map<String, List<String>> mugiRefs, float mugiBeta) throws Exception {
         if (outputPath.getParent() != null) Files.createDirectories(outputPath.getParent());
         try (FSDirectory directory = FSDirectory.open(indexPath);
             DirectoryReader reader = DirectoryReader.open(directory);
@@ -183,15 +191,18 @@ public class SearchEngine {
                 searchers.add(searcher);
             }
             List<List<Hit>> results = IntStream.range(0, topics.size()).parallel()
-                .mapToObj(i -> searchTopic(searchType, topics.get(i), searchers, analyzer, settings, numDocs))
+                .mapToObj(i -> searchTopic(searchType, topics.get(i), searchers, analyzer, settings, numDocs, mugiRefs.get(topics.get(i).number()), mugiBeta))
                 .toList();
             for (int i = 0; i < topics.size(); i++) writeRun(output, topics.get(i).number(), results.get(i), runTag(outputPath));
         }
+        
     }
 
-    private static List<Hit> searchTopic(SearchType searchType, Topic topic, List<IndexSearcher> searchers, Analyzer analyzer, Settings settings, int numDocs) {
+    private static List<Hit> searchTopic(SearchType searchType, Topic topic, List<IndexSearcher> searchers, Analyzer analyzer, Settings settings, int numDocs,
+                                         List<String> mugiPassages, float mugiBeta) {
         try {
             Map<String, Float> weights = QueryBuilder.termWeights(topic, analyzer, settings);
+            weights = Mugi.expand(weights, mugiPassages, analyzer, mugiBeta);
             List<String[]> pairs = QueryBuilder.pairs(topic, analyzer, settings);
             Map<String, Float> shared = null;
             if (searchType == SearchType.RM3 && settings.sharedFeedback()) {

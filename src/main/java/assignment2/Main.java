@@ -11,7 +11,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.stream.Stream;
 
-
 import org.apache.lucene.analysis.Analyzer;
 import org.apache.lucene.analysis.custom.CustomAnalyzer;
 import org.apache.lucene.analysis.en.EnglishAnalyzer;
@@ -30,7 +29,7 @@ public class Main {
     private static final Path HYBRID_RUN = Paths.get("runs", Hybrid.HYBRID_TAG + ".run");
     private static final Path RERANK = Paths.get("rerank");
 
-    private static final List<String> MODES = List.of("parse", "index", "search", "search-prf", "search-weighted", "search-rm3", "search-fusion", "all",
+    private static final List<String> MODES = List.of("parse", "index", "search", "search-prf", "search-weighted", "search-rm3", "search-fusion", "search-mugi", "all",
         "tune", "candidates", "export", "denseindex", "hybrid");
 
     private static final List<Similarity> SIMILARITIES = List.of(
@@ -100,6 +99,19 @@ public class Main {
                 System.out.println("wrote " + run);
             }
         }
+
+        if (mode.equals("search-mugi")) {
+            List<Topic> topics = Parser.parseTopic(TOPICS);
+            Map<String, List<String>> refs = Mugi.load();
+            System.out.println("MuGI passages for " + refs.size() + " topics");
+            for (Analyzer analyzer : ANALYZERS) {
+                Path run = Paths.get("runs", analyzer.getClass().getSimpleName() + "_Fusion_mugi_rm3.run");
+                SearchEngine.searchTopics(SearchEngine.SearchType.RM3, indexPath(analyzer), topics, analyzer,
+                    List.of(SIMILARITIES.get(0), DFR, LMJM), run, SearchEngine.DEFAULTS.withClauses(true), SearchEngine.TOP_K, refs, Mugi.BETA);
+                System.out.println("wrote " + run);
+            }
+        }
+
         if (mode.equals("tune")) {
             tune(args.length > 1 ? args[1] : "query", ANALYZERS.get(args.length > 2 ? Integer.parseInt(args[2]) : 0));
         }
@@ -139,7 +151,26 @@ public class Main {
         SearchEngine.Settings d = SearchEngine.DEFAULTS;
         Similarity bm25 = SIMILARITIES.get(0);
         List<Trial> trials = new ArrayList<>();
-
+              if (stage.equals("mugi")) {
+            Map<String, List<String>> refs = Mugi.load();
+            List<Similarity> fused = List.of(SIMILARITIES.get(0), DFR, LMJM);
+            record MugiTrial(String name, SearchEngine.SearchType type, float beta) {}
+            List<MugiTrial> mugiTrials = new ArrayList<>();
+            for (float beta : new float[]{0, 0.1f, 0.25f, 0.5f, 1})
+                for (SearchEngine.SearchType type : new SearchEngine.SearchType[]{SearchEngine.SearchType.RM3})
+                    mugiTrials.add(new MugiTrial("b" + beta + "_" + type.name().toLowerCase(), type, beta));
+            mugiTrials.parallelStream().forEach(t -> {
+                try {
+                    Path run = Paths.get("runs", "tune", analyzer.getClass().getSimpleName(), "mugi", t.name() + ".run");
+                    SearchEngine.searchTopics(t.type(), indexPath(analyzer), topics, analyzer, fused, run,
+                        SearchEngine.DEFAULTS.withClauses(true), SearchEngine.TOP_K, refs, t.beta());
+                } catch (Exception e) {
+                    throw new RuntimeException(e);
+                }
+            });
+            System.out.println("wrote " + mugiTrials.size() + " runs to runs/tune/" + analyzer.getClass().getSimpleName() + "/mugi");
+            return;
+        }
         switch (stage) {
             case "query" -> {
                 for (float title : new float[]{1, 2, 3, 4})
