@@ -7,6 +7,8 @@ The final system has two stages:
 1. **Lucene first stage (Java).** Each topic becomes a weighted query: title, description (filler words removed) and the positive sentences of the narrative. It is scored with BM25F over `title` and `body` (`CombinedFieldQuery`) and expanded with RM3 pseudo-relevance feedback. This produces the top 1000 documents per topic.
 2. **Cross-encoder reranking (Python).** The top 500 documents are split into overlapping passages and scored by `BAAI/bge-reranker-v2-m3`, taking the best passage per document (MaxP). The final score mixes the normalised Lucene and reranker scores.
 
+The course leaderboard only runs Java, so the system graded there is the Lucene stage on its own, in its strongest form: the same query with clause-level narrative filtering, run under BM25, DFR and LM Jelinek-Mercer (each with its own RM3 feedback) and fused with CombSUM (see "Leaderboard build").
+
 Every run file holds the top 1000 documents per topic in TREC format.
 
 | Run                   | File                                                 | Method                                                |
@@ -15,6 +17,7 @@ Every run file holds the top 1000 documents per topic in TREC format.
 | MoreLikeThis feedback | `runs/EnglishAnalyzer_BM25Similarity_prf.run`      | Baseline expanded with terms from the top 5 documents |
 | Weighted              | `runs/EnglishAnalyzer_BM25Similarity_weighted.run` | Weighted title/description/narrative query, BM25F     |
 | RM3                   | `runs/EnglishAnalyzer_BM25Similarity_rm3.run`      | Weighted query expanded with RM3 (first stage)        |
+| Fusion                | `runs/EnglishAnalyzer_Fusion_rm3.run`              | RM3 under BM25, DFR and LM-JM, fused with CombSUM (leaderboard) |
 | **Final**       | `runs/final.run`                                   | RM3 run reranked by the cross-encoder                 |
 
 The same runs are also written for the `CustomAnalyzer` index (Krovetz stemmer, Snowball stop words).
@@ -32,9 +35,21 @@ python scripts/rerank.py --model BAAI/bge-reranker-v2-m3 --depth 500 --alpha 0.4
 
 `index` also builds the `CustomAnalyzer` index used for the comparison runs; the final run only needs `index/EnglishAnalyzer`. The cross-encoder scores of the submitted run are kept in `rerank/scores_bge-reranker-v2-m3_td_p150s75m20.tsv`, so the last step only mixes cached scores: it takes seconds and needs no GPU, torch or other Python packages. Without that file `rerank.py` scores every candidate again (section 4). Sections 3-5 explain each step.
 
+## Leaderboard build
+
+The course grader builds a single jar and runs two commands, with no network and no Python:
+
+```bash
+mvn clean package
+java -jar target/cs7is3-search-1.0.0.jar index  --docs "Assignment Two" --index index/leaderboard
+java -jar target/cs7is3-search-1.0.0.jar search --index index/leaderboard --topics topics.txt --output runs/student.run --numDocs 1000
+```
+
+`org.cs7is3.App` is the course's entry point. `org.cs7is3.Indexer` builds the EnglishAnalyzer index (BM25, k1 0.9, b 0.6), finding `fbis/`, `fr94/`, `ft/` and `latimes/` anywhere up to two levels under `--docs`. `org.cs7is3.Searcher` runs the fused first stage and writes the same run as `search-fusion`. The reranker is not part of it: the grader has no GPU, network or Python, and the model is far over its 50 MB repository limit.
+
 ## Prerequisites
 
-- JDK 21
+- JDK 17 or newer
 - Maven 3.8+
 - Python 3.11+ (only for the reranking step)
 - Git
@@ -47,7 +62,7 @@ java --version
 mvn --version
 ```
 
-`java --version` must report 21 or newer, and `mvn --version` should show it is running on that same JDK (see the `Java version:` line). If Maven reports an older Java, point `JAVA_HOME` at the JDK 21 install.
+`java --version` must report 17 or newer, and `mvn --version` should show it is running on that same JDK (see the `Java version:` line). If Maven reports an older Java, point `JAVA_HOME` at a newer JDK.
 
 ## 1. Get the code
 
@@ -110,6 +125,7 @@ mvn compile exec:java "-Dexec.mainClass=assignment2.Main" "-Dexec.args=search-rm
 
 - `index` builds one index per analyzer in `index/EnglishAnalyzer` and `index/CustomAnalyzer` (about 2 minutes each).
 - `search-rm3` writes the RM3 runs. `search`, `search-prf` and `search-weighted` write the other runs from the table above, and `all` does everything.
+- `search-fusion` writes the fused runs that the leaderboard build uses (about 25 seconds per analyzer).
 - Each run has 50,000 lines (50 topics x 1000).
 
 ## 4. Neural reranking
@@ -188,9 +204,10 @@ The released qrels cover topics 401-425; topics 426-450 are held out.
 | MoreLikeThis feedback (`prf`) | 0.2581 | 0.544 | 0.485   | 0.718  |
 | Weighted + BM25F                | 0.3424 | 0.680 | 0.587   | 0.780  |
 | + RM3 (first stage)             | 0.3745 | 0.696 | 0.607   | 0.819  |
-| + reranking (`final`)         | 0.4068 | 0.760 | 0.652   | 0.819  |
+| + clause narrative, fusion (leaderboard) | 0.3847 | 0.720 | 0.611   | 0.836  |
+| RM3 + reranking (`final`)       | 0.4068 | 0.760 | 0.652   | 0.819  |
 
-All settings were tuned on these 25 topics (cross-validated MAP of the final setting: 0.4045), so the held-out topics 426-450 will likely score lower.
+All settings were tuned on these 25 topics (cross-validated MAP of the final setting: 0.4045), so the held-out topics 426-450 will likely score lower. The fusion gain over RM3 holds on both halves of the topics but is not statistically significant (16 topics better, 9 worse).
 
 ## Main modes
 
@@ -204,8 +221,9 @@ Run with `-Dexec.args=<mode>`:
 | `search-prf`                         | Writes the MoreLikeThis feedback runs                                                                                                                     |
 | `search-weighted`                    | Writes the weighted-query BM25F runs                                                                                                                      |
 | `search-rm3`                         | Writes the RM3 runs                                                                                                                                       |
+| `search-fusion`                      | Writes the fused BM25 + DFR + LM-JM runs with clause-level narrative filtering                                                                           |
 | `all` (default)                      | `index` then all four searches                                                                                                                          |
-| `tune <stage> [analyzer]`            | Writes one run per setting to `runs/tune/<analyzer>/<stage>/`. Stages: `query`, `bm25`, `rm3`, `gate`. Analyzer `0` = English, `1` = Custom |
+| `tune <stage> [analyzer]`            | Writes one run per setting to `runs/tune/<analyzer>/<stage>/`. Stages: `query`, `bm25`, `rm3`, `gate`, `fusion`. Analyzer `0` = English, `1` = Custom |
 | `candidates <run> <depth>`           | Writes the reranking input                                                                                                                                |
 | `export`, `denseindex`, `hybrid` | Dense retrieval experiment (see below)                                                                                                                    |
 
@@ -216,7 +234,9 @@ Run with `-Dexec.args=<mode>`:
 | Title / description / narrative weights           | `SearchEngine.DEFAULTS`       | 2 / 1 / 0.5                  |
 | Title field weight in BM25F, BM25F on/off         | `SearchEngine.DEFAULTS`       | 2, on                        |
 | RM3 feedback docs / terms / lambda, coverage gate | `SearchEngine.DEFAULTS`       | 10 / 30 / 0.5, gate off (0)  |
-| BM25 parameters                                   | `Main.SIMILARITIES`           | k1 = 0.9, b = 0.6            |
+| BM25 parameters                                   | `Main.SIMILARITIES`, `org.cs7is3.Indexer` | k1 = 0.9, b = 0.6 |
+| Models fused in the leaderboard search            | `SearchEngine.DFR`, `SearchEngine.LMJM` | DFR In-L-H2, LM-JM lambda 0.7 |
+| Clause-level narrative filtering                  | `Settings.withClauses`        | on for fusion, off for the other modes |
 | Filler words                                      | `QueryBuilder.FILLER`         |                              |
 | Reranker model, depth, Lucene weight alpha        | `scripts/rerank.py` arguments | bge-reranker-v2-m3, 500, 0.4 |
 
@@ -228,21 +248,26 @@ Run with `-Dexec.args=<mode>`:
 
 - **`NoSuchFileException: Assignment Two\Assignment Two\fbis`**: the dataset folder is in the wrong place. Run `parse` from the project root and see section 2.
 - **`IndexNotFoundException`**: run `index` first; every search mode reads `index/<Analyzer>`.
+- **`indexCreatedVersionMajor is in the future: 10`**: the index was built before the switch to Lucene 9.9.2. Delete `index/` and run `index` again.
 - **`rerank.py` is slow**: it prints one line per topic. On CPU only, use `--depth 50` or a smaller model such as `cross-encoder/ms-marco-MiniLM-L12-v2`.
 - **Out of memory in Java**: run Maven with more heap, e.g. `$env:MAVEN_OPTS="-Xmx8g"` before the command.
 
 ## Project layout
 
 ```
+src/main/java/org/cs7is3/
+  App.java            course entry point for the leaderboard jar (index, search)
+  Indexer.java        builds the leaderboard index with the classes below
+  Searcher.java       fused first stage for the leaderboard run
 src/main/java/assignment2/
-  Main.java           entry point, modes and tuning grids
+  Main.java           modes and tuning grids
   Parser.java         SGML parsing for the four collections and the topics
   *Entry.java         per-collection records mapped to Entry
   Topic.java          topic record
   Cleaner.java        tag and SGML entity stripping
   Indexer.java        Lucene index (title, body)
-  SearchEngine.java   searches and run writing
-  QueryBuilder.java   weighted topic queries, narrative filtering, BM25F
+  SearchEngine.java   searches, CombSUM fusion and run writing
+  QueryBuilder.java   weighted topic queries, sentence/clause narrative filtering, BM25F
   RelevanceModel.java RM3 pseudo-relevance feedback
   Exporter.java       text export for reranking (and embedding)
   DenseIndexer.java   Lucene HNSW vector index (experimental)
