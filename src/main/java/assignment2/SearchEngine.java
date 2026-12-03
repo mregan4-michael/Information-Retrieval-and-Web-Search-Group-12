@@ -30,6 +30,11 @@ import org.apache.lucene.search.Query;
 import org.apache.lucene.search.ScoreDoc;
 import org.apache.lucene.search.TermQuery;
 import org.apache.lucene.search.TopDocs;
+import org.apache.lucene.search.similarities.AfterEffectL;
+import org.apache.lucene.search.similarities.BasicModelIn;
+import org.apache.lucene.search.similarities.DFRSimilarity;
+import org.apache.lucene.search.similarities.LMJelinekMercerSimilarity;
+import org.apache.lucene.search.similarities.NormalizationH2;
 import org.apache.lucene.search.similarities.Similarity;
 import org.apache.lucene.store.FSDirectory;
 
@@ -52,22 +57,31 @@ public class SearchEngine {
 
     // Query weights, field weighting and RM3 feedback settings for the topic searches
     public record Settings(float titleWeight, float descWeight, float narrWeight, float titleBoost, boolean combinedFields,
-                    int fbDocs, int fbTerms, float lambda, float gate) {
+                    int fbDocs, int fbTerms, float lambda, float gate, boolean clauses) {
 
         Settings withQuery(float titleWeight, float narrWeight, float titleBoost, boolean combinedFields) {
-            return new Settings(titleWeight, descWeight, narrWeight, titleBoost, combinedFields, fbDocs, fbTerms, lambda, gate);
+            return new Settings(titleWeight, descWeight, narrWeight, titleBoost, combinedFields, fbDocs, fbTerms, lambda, gate, clauses);
         }
 
         Settings withFeedback(int fbDocs, int fbTerms, float lambda) {
-            return new Settings(titleWeight, descWeight, narrWeight, titleBoost, combinedFields, fbDocs, fbTerms, lambda, gate);
+            return new Settings(titleWeight, descWeight, narrWeight, titleBoost, combinedFields, fbDocs, fbTerms, lambda, gate, clauses);
+        }
+
+        // Clause-level instead of sentence-level narrative filtering
+        public Settings withClauses(boolean clauses) {
+            return new Settings(titleWeight, descWeight, narrWeight, titleBoost, combinedFields, fbDocs, fbTerms, lambda, gate, clauses);
         }
 
         Settings withGate(float gate) {
-            return new Settings(titleWeight, descWeight, narrWeight, titleBoost, combinedFields, fbDocs, fbTerms, lambda, gate);
+            return new Settings(titleWeight, descWeight, narrWeight, titleBoost, combinedFields, fbDocs, fbTerms, lambda, gate, clauses);
         }
     }
 
-    public static final Settings DEFAULTS = new Settings(2f, 1f, 0.5f, 2f, true, 10, 30, 0.5f, 0f);
+    public static final Settings DEFAULTS = new Settings(2f, 1f, 0.5f, 2f, true, 10, 30, 0.5f, 0f, false);
+
+    // The two extra models fused with BM25 in the final first stage
+    public static final Similarity DFR = new DFRSimilarity(new BasicModelIn(), new AfterEffectL(), new NormalizationH2());
+    public static final Similarity LMJM = new LMJelinekMercerSimilarity(0.7f);
 
     public static void search(SearchType searchType ,Path indexPath, List<Entry> queries, boolean querySet, Analyzer analyzer, Similarity similarity, Path outputPath, float titleBoost, float bodyBoost) throws Exception{
         if (outputPath.getParent() != null) Files.createDirectories(outputPath.getParent());
@@ -143,21 +157,29 @@ public class SearchEngine {
         writeRun(output, topicNumber, hits(searcher, query), tag);
     }
 
-    // Topic searches using the weighted title/description/narrative query, optionally expanded with RM3
     public static void searchTopics(SearchType searchType, Path indexPath, List<Topic> topics, Analyzer analyzer, Similarity similarity, Path outputPath, Settings settings, int numDocs) throws Exception {
+        searchTopics(searchType, indexPath, topics, analyzer, List.of(similarity), outputPath, settings, numDocs);
+    }
+
+    // Topic searches using the weighted title/description/narrative query, optionally expanded with RM3.
+    // Several similarities give one ranking each (with its own feedback documents), fused with CombSUM
+    public static void searchTopics(SearchType searchType, Path indexPath, List<Topic> topics, Analyzer analyzer, List<Similarity> similarities, Path outputPath, Settings settings, int numDocs) throws Exception {
         if (outputPath.getParent() != null) Files.createDirectories(outputPath.getParent());
         try (FSDirectory directory = FSDirectory.open(indexPath);
             DirectoryReader reader = DirectoryReader.open(directory);
             PrintWriter output = new PrintWriter(Files.newBufferedWriter(outputPath))) {
-            IndexSearcher searcher = new IndexSearcher(reader);
-            searcher.setSimilarity(similarity);
-
             for (Topic topic : topics) {
-                Map<String, Float> weights = QueryBuilder.termWeights(topic, analyzer, settings);
-                if (searchType == SearchType.RM3) {
-                    weights = RelevanceModel.expand(weights, QueryBuilder.toQuery(weights, settings), searcher, analyzer, settings);
+                List<List<Hit>> rankings = new ArrayList<>();
+                for (Similarity similarity : similarities) {
+                    IndexSearcher searcher = new IndexSearcher(reader);
+                    searcher.setSimilarity(similarity);
+                    Map<String, Float> weights = QueryBuilder.termWeights(topic, analyzer, settings);
+                    if (searchType == SearchType.RM3) {
+                        weights = RelevanceModel.expand(weights, QueryBuilder.toQuery(weights, settings), searcher, analyzer, settings);
+                    }
+                    rankings.add(hits(searcher, QueryBuilder.toQuery(weights, settings), numDocs));
                 }
-                writeRun(output, topic.number(), hits(searcher, QueryBuilder.toQuery(weights, settings), numDocs), runTag(outputPath));
+                writeRun(output, topic.number(), rankings.size() == 1 ? rankings.get(0) : combSum(rankings, numDocs), runTag(outputPath));
             }
         }
     }
@@ -278,6 +300,24 @@ public class SearchEngine {
         }
         return hits;
 }
+
+    // CombSUM (Fox & Shaw 1994): min-max normalised scores, summed per document
+    static List<Hit> combSum(List<List<Hit>> rankings, int numDocs) {
+        Map<String, Double> scores = new HashMap<>();
+        for (List<Hit> ranking : rankings) {
+            if (ranking.isEmpty()) continue;
+            double high = ranking.get(0).score();
+            double low = ranking.get(ranking.size() - 1).score();
+            for (Hit hit : ranking) {
+                scores.merge(hit.docno(), high > low ? (hit.score() - low) / (high - low) : 1.0, Double::sum);
+            }
+        }
+        return scores.entrySet().stream()
+            .sorted(Map.Entry.<String, Double>comparingByValue().reversed().thenComparing(Map.Entry.comparingByKey()))
+            .limit(numDocs)
+            .map(e -> new Hit(e.getKey(), e.getValue().floatValue()))
+            .toList();
+    }
 
     static void writeRun(Writer out, String topic, List<Hit> hits, String tag) throws IOException {
         for (int rank = 0; rank < hits.size(); rank++) {

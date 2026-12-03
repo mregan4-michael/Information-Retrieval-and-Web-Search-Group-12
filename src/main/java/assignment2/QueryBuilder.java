@@ -32,12 +32,15 @@ public class QueryBuilder {
     private static final Pattern SENTENCE = Pattern.compile("[.;]");
     private static final Pattern NEGATIVE = Pattern.compile("(?i)\\bnot\\b.*\\b(relevant|of interest)\\b|irrelevant|non-?relevant");
 
+    // Where a negative sentence can turn positive: "X is not relevant unless Y", "X is relevant, but Y is not relevant"
+    private static final Pattern CLAUSE = Pattern.compile("(?i)(?=\\bunless\\b)|(?=\\bexcept (?:when|if|where)\\b)|,\\s*but\\b|\\bhowever\\b,?");
+
     // Term -> weight from the title, description and the positive part of the narrative, summing to 1
     static Map<String, Float> termWeights(Topic topic, Analyzer analyzer, SearchEngine.Settings settings) throws IOException {
         Map<String, Float> weights = new LinkedHashMap<>();
         add(weights, analyzer, topic.title(), settings.titleWeight());
         add(weights, analyzer, removeFiller(topic.description()), settings.descWeight());
-        add(weights, analyzer, removeFiller(relevantNarrative(topic.narrative())), settings.narrWeight());
+        add(weights, analyzer, removeFiller(relevantNarrative(topic.narrative(), settings.clauses())), settings.narrWeight());
         return normalise(weights);
     }
 
@@ -46,6 +49,19 @@ public class QueryBuilder {
         StringBuilder sb = new StringBuilder();
         for (String sentence : SENTENCE.split(narrative)) {
             if (!NEGATIVE.matcher(sentence).find()) sb.append(sentence).append(' ');
+        }
+        return sb.toString().trim();
+    }
+
+    // With clauses on, only the negative clause of a sentence is dropped, so its exception or positive half still counts
+    static String relevantNarrative(String narrative, boolean clauses) {
+        if (!clauses) return relevantNarrative(narrative);
+        StringBuilder sb = new StringBuilder();
+        for (String sentence : SENTENCE.split(narrative)) {
+            String[] parts = NEGATIVE.matcher(sentence).find() ? CLAUSE.split(sentence) : new String[]{sentence};
+            for (String part : parts) {
+                if (!NEGATIVE.matcher(part).find()) sb.append(part).append(' ');
+            }
         }
         return sb.toString().trim();
     }
