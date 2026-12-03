@@ -6,18 +6,20 @@ import java.nio.file.Path;
 import java.util.stream.Stream;
 
 import org.apache.lucene.analysis.Analyzer;
-import org.apache.lucene.analysis.en.EnglishAnalyzer;
 import org.apache.lucene.search.similarities.BM25Similarity;
 import org.apache.lucene.search.similarities.Similarity;
 
+import assignment2.SpellingAnalyzer;
+
 /**
  * Builds the index with the parser and indexer in the assignment2 package:
- * one document per DOCNO with a title and a body field, EnglishAnalyzer and BM25.
+ * one document per DOCNO with a title and a body field, EnglishAnalyzer (plus British to American
+ * spellings) and BM25.
  */
 public class Indexer {
 
     // Shared with Searcher so the topics are analysed the same way as the documents
-    static final Analyzer ANALYZER = new EnglishAnalyzer();
+    static final Analyzer ANALYZER = new SpellingAnalyzer();
     static final Similarity SIMILARITY = new BM25Similarity(0.9f, 0.6f);     // tuned on topics 401-425 (default 1.2, 0.75)
 
     public void buildIndex(Path docsPath, Path indexPath) throws IOException {
