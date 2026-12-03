@@ -3,16 +3,19 @@ package assignment2;
 import java.io.IOException;
 import java.io.PrintWriter;
 import java.io.StringReader;
+import java.io.UncheckedIOException;
 import java.io.Writer;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.stream.IntStream;
 
 import org.apache.lucene.analysis.Analyzer;
 import org.apache.lucene.analysis.TokenStream;
@@ -55,29 +58,33 @@ public class SearchEngine {
         RM3
     }
 
-    // All the knobs for the topic searches: query weights, field weighting and the RM3 settings
+    // All the knobs for the topic searches: query weights, field weighting, the RM3 settings, shared feedback
+    // from the fused first pass, word-pair proximity and the FR94 prior
     public record Settings(float titleWeight, float descWeight, float narrWeight, float titleBoost, boolean combinedFields,
-                    int fbDocs, int fbTerms, float lambda, float gate, boolean clauses) {
+                    int fbDocs, int fbTerms, float lambda, float gate, boolean clauses,
+                    int minDocs, boolean sharedFeedback, float proximity, float frPrior) {
 
         Settings withQuery(float titleWeight, float narrWeight, float titleBoost, boolean combinedFields) {
-            return new Settings(titleWeight, descWeight, narrWeight, titleBoost, combinedFields, fbDocs, fbTerms, lambda, gate, clauses);
+            return new Settings(titleWeight, descWeight, narrWeight, titleBoost, combinedFields, fbDocs, fbTerms, lambda, gate, clauses, minDocs, sharedFeedback, proximity, frPrior);
         }
 
         Settings withFeedback(int fbDocs, int fbTerms, float lambda) {
-            return new Settings(titleWeight, descWeight, narrWeight, titleBoost, combinedFields, fbDocs, fbTerms, lambda, gate, clauses);
+            return new Settings(titleWeight, descWeight, narrWeight, titleBoost, combinedFields, fbDocs, fbTerms, lambda, gate, clauses, minDocs, sharedFeedback, proximity, frPrior);
         }
 
-        // Clause-level instead of sentence-level narrative filtering
+        // Drop just the negative clauses of the narrative instead of whole sentences
         public Settings withClauses(boolean clauses) {
-            return new Settings(titleWeight, descWeight, narrWeight, titleBoost, combinedFields, fbDocs, fbTerms, lambda, gate, clauses);
+            return new Settings(titleWeight, descWeight, narrWeight, titleBoost, combinedFields, fbDocs, fbTerms, lambda, gate, clauses, minDocs, sharedFeedback, proximity, frPrior);
         }
 
         Settings withGate(float gate) {
-            return new Settings(titleWeight, descWeight, narrWeight, titleBoost, combinedFields, fbDocs, fbTerms, lambda, gate, clauses);
+            return new Settings(titleWeight, descWeight, narrWeight, titleBoost, combinedFields, fbDocs, fbTerms, lambda, gate, clauses, minDocs, sharedFeedback, proximity, frPrior);
         }
     }
 
-    public static final Settings DEFAULTS = new Settings(2f, 1f, 0.5f, 2f, true, 10, 30, 0.5f, 0f, false);
+    // Picked on 401-425 from flat regions rather than the single best run: clause-level narrative, 80 feedback terms
+    // seen in at least 2 of the 10 feedback docs, lambda 0.4, word pairs at 0.05 each and FR94 scores x0.7
+    public static final Settings DEFAULTS = new Settings(2f, 1f, 0.5f, 2f, true, 10, 80, 0.4f, 0f, true, 2, true, 0.05f, 0.7f);
 
     // The two other models we fuse with BM25 for the final run
     public static final Similarity DFR = new DFRSimilarity(new BasicModelIn(), new AfterEffectL(), new NormalizationH2());
@@ -161,6 +168,9 @@ public class SearchEngine {
         searchTopics(searchType, indexPath, topics, analyzer, List.of(similarity), outputPath, settings, numDocs);
     }
 
+    // Searches every topic with the weighted query (plus RM3 if asked).
+    // Give it a few similarities and each one ranks on its own, then CombSUM merges the lists.
+    // Topics run in parallel, the run file keeps their order
 
     public static void searchTopics(SearchType searchType, Path indexPath, List<Topic> topics, Analyzer analyzer, List<Similarity> similarities, Path outputPath, Settings settings, int numDocs) throws Exception {
         searchTopics(searchType, indexPath, topics, analyzer, similarities, outputPath, settings, numDocs, Map.of(), 0f);
@@ -174,22 +184,68 @@ public class SearchEngine {
         try (FSDirectory directory = FSDirectory.open(indexPath);
             DirectoryReader reader = DirectoryReader.open(directory);
             PrintWriter output = new PrintWriter(Files.newBufferedWriter(outputPath))) {
-            for (Topic topic : topics) {
-                Map<String, Float> base = QueryBuilder.termWeights(topic, analyzer, settings);
-                base = Mugi.expand(base, mugiRefs.get(topic.number()), analyzer, mugiBeta);
-                List<List<Hit>> rankings = new ArrayList<>();
-                for (Similarity similarity : similarities) {
-                    IndexSearcher searcher = new IndexSearcher(reader);
-                    searcher.setSimilarity(similarity);
-                    Map<String, Float> weights = base;
-                    if (searchType == SearchType.RM3) {
-                        weights = RelevanceModel.expand(weights, QueryBuilder.toQuery(weights, settings), searcher, analyzer, settings);
-                    }
-                    rankings.add(hits(searcher, QueryBuilder.toQuery(weights, settings), numDocs));
-                }
-                writeRun(output, topic.number(), rankings.size() == 1 ? rankings.get(0) : combSum(rankings, numDocs), runTag(outputPath));
+            List<IndexSearcher> searchers = new ArrayList<>();
+            for (Similarity similarity : similarities) {
+                IndexSearcher searcher = new IndexSearcher(reader);
+                searcher.setSimilarity(similarity);
+                searchers.add(searcher);
             }
+            List<List<Hit>> results = IntStream.range(0, topics.size()).parallel()
+                .mapToObj(i -> searchTopic(searchType, topics.get(i), searchers, analyzer, settings, numDocs, mugiRefs.get(topics.get(i).number()), mugiBeta))
+                .toList();
+            for (int i = 0; i < topics.size(); i++) writeRun(output, topics.get(i).number(), results.get(i), runTag(outputPath));
         }
+        
+    }
+
+    private static List<Hit> searchTopic(SearchType searchType, Topic topic, List<IndexSearcher> searchers, Analyzer analyzer, Settings settings, int numDocs,
+                                         List<String> mugiPassages, float mugiBeta) {
+        try {
+            Map<String, Float> weights = QueryBuilder.termWeights(topic, analyzer, settings);
+            weights = Mugi.expand(weights, mugiPassages, analyzer, mugiBeta);
+            List<String[]> pairs = QueryBuilder.pairs(topic, analyzer, settings);
+            Map<String, Float> shared = null;
+            if (searchType == SearchType.RM3 && settings.sharedFeedback()) {
+                shared = RelevanceModel.expand(weights, feedbackDocs(searchers, QueryBuilder.toQuery(weights, pairs, settings), settings.fbDocs()), searchers.get(0), analyzer, settings);
+            }
+
+            List<List<Hit>> rankings = new ArrayList<>();
+            for (IndexSearcher searcher : searchers) {
+                Map<String, Float> query = weights;
+                if (shared != null) {
+                    query = shared;
+                } else if (searchType == SearchType.RM3) {
+                    query = RelevanceModel.expand(weights, QueryBuilder.toQuery(weights, pairs, settings), searcher, analyzer, settings);
+                }
+                rankings.add(hits(searcher, QueryBuilder.toQuery(query, pairs, settings), numDocs));
+            }
+            List<Hit> fused = rankings.size() == 1 ? rankings.get(0) : combSum(rankings, numDocs);
+            return settings.frPrior() == 1 ? fused : sourcePrior(fused, settings.frPrior());
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
+
+    // Feedback docs for one shared RM3 model: the top of the first-pass rankings fused, which beats any one model's top 10
+    private static ScoreDoc[] feedbackDocs(List<IndexSearcher> searchers, Query firstPass, int fbDocs) throws IOException {
+        List<List<Hit>> rankings = new ArrayList<>();
+        for (IndexSearcher searcher : searchers) rankings.add(hits(searcher, firstPass, FIRST_PASS_DEPTH));
+        List<Hit> fused = combSum(rankings, fbDocs);
+        ScoreDoc[] top = new ScoreDoc[fused.size()];
+        for (int i = 0; i < fused.size(); i++) {
+            int doc = searchers.get(0).search(new TermQuery(new Term(ID_FIELD, fused.get(i).docno())), 1).scoreDocs[0].doc;
+            top[i] = new ScoreDoc(doc, fused.get(i).score());
+        }
+        return top;
+    }
+
+    // FR94 is ~10% of the collection but only ~3% of the relevant docs, and its legal wording matches
+    // topics like "industrial waste disposal" very well, so its scores get scaled down
+    static List<Hit> sourcePrior(List<Hit> hits, float frPrior) {
+        return hits.stream()
+            .map(hit -> hit.docno().startsWith("FR94") ? new Hit(hit.docno(), hit.score() * frPrior) : hit)
+            .sorted(Comparator.comparingDouble(Hit::score).reversed())
+            .toList();
     }
 
     private static String runTag(Path outputPath) {
@@ -291,7 +347,8 @@ public class SearchEngine {
         return topic.title() + " " + topic.body();
     }
 
-    static final int TOP_K = 1000;         
+    static final int TOP_K = 1000;
+    static final int FIRST_PASS_DEPTH = 100;     // enough for min-max normalising before picking the feedback docs
     static final String ID_FIELD = "id";    
 
     record Hit(String docno, float score) {}
@@ -309,7 +366,7 @@ public class SearchEngine {
         return hits;
 }
 
-    // CombSUM (Fox & Shaw 1994): min-max normalised scores, summed per document
+    // CombSUM (Fox & Shaw 1994): squash each list's scores to 0-1, then add them up per doc
     static List<Hit> combSum(List<List<Hit>> rankings, int numDocs) {
         Map<String, Double> scores = new HashMap<>();
         for (List<Hit> ranking : rankings) {

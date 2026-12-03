@@ -40,6 +40,7 @@ public class Main {
     private static final Similarity LMJM = SearchEngine.LMJM;
 
     private static final List<Analyzer> ANALYZERS = List.of(
+        new SpellingAnalyzer(),     // same as the leaderboard build
         new EnglishAnalyzer(),
         kstemAnalyzer()
     );
@@ -89,12 +90,12 @@ public class Main {
             searchTopics(SearchEngine.SearchType.RM3, "rm3");
         }
         if (mode.equals("search-fusion")) {
-            // Clause-level narrative, RM3 per model, CombSUM over BM25, DFR and LM-JM
+            // Our fusion run: BM25, DFR and LM-JM each search with the shared RM3 query, then CombSUM merges them
             List<Topic> topics = Parser.parseTopic(TOPICS);
             for (Analyzer analyzer : ANALYZERS) {
                 Path run = Paths.get("runs", analyzer.getClass().getSimpleName() + "_Fusion_rm3.run");
                 SearchEngine.searchTopics(SearchEngine.SearchType.RM3, indexPath(analyzer), topics, analyzer,
-                    List.of(SIMILARITIES.get(0), DFR, LMJM), run, SearchEngine.DEFAULTS.withClauses(true), SearchEngine.TOP_K);
+                    List.of(SIMILARITIES.get(0), DFR, LMJM), run, SearchEngine.DEFAULTS, SearchEngine.TOP_K);
                 System.out.println("wrote " + run);
             }
         }
