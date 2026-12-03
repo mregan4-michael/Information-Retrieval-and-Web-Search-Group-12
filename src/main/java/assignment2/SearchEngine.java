@@ -3,6 +3,7 @@ package assignment2;
 import java.io.IOException;
 import java.io.PrintWriter;
 import java.io.StringReader;
+import java.io.Writer;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -12,7 +13,6 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
-import java.io.Writer;
 
 import org.apache.lucene.analysis.Analyzer;
 import org.apache.lucene.analysis.TokenStream;
@@ -161,19 +161,27 @@ public class SearchEngine {
         searchTopics(searchType, indexPath, topics, analyzer, List.of(similarity), outputPath, settings, numDocs);
     }
 
-    // Topic searches using the weighted title/description/narrative query, optionally expanded with RM3.
-    // Several similarities give one ranking each (with its own feedback documents), fused with CombSUM
+
     public static void searchTopics(SearchType searchType, Path indexPath, List<Topic> topics, Analyzer analyzer, List<Similarity> similarities, Path outputPath, Settings settings, int numDocs) throws Exception {
+        searchTopics(searchType, indexPath, topics, analyzer, similarities, outputPath, settings, numDocs, Map.of(), 0f);
+    }
+
+    // Topic searches using the weighted title/description/narrative query, optionally mixed with MuGI passages
+    // and expanded with RM3. Several similarities give one ranking each (with its own feedback documents), fused with CombSUM
+    public static void searchTopics(SearchType searchType, Path indexPath, List<Topic> topics, Analyzer analyzer, List<Similarity> similarities, Path outputPath, Settings settings, int numDocs,
+                                    Map<String, List<String>> mugiRefs, float mugiBeta) throws Exception {
         if (outputPath.getParent() != null) Files.createDirectories(outputPath.getParent());
         try (FSDirectory directory = FSDirectory.open(indexPath);
             DirectoryReader reader = DirectoryReader.open(directory);
             PrintWriter output = new PrintWriter(Files.newBufferedWriter(outputPath))) {
             for (Topic topic : topics) {
+                Map<String, Float> base = QueryBuilder.termWeights(topic, analyzer, settings);
+                base = Mugi.expand(base, mugiRefs.get(topic.number()), analyzer, mugiBeta);
                 List<List<Hit>> rankings = new ArrayList<>();
                 for (Similarity similarity : similarities) {
                     IndexSearcher searcher = new IndexSearcher(reader);
                     searcher.setSimilarity(similarity);
-                    Map<String, Float> weights = QueryBuilder.termWeights(topic, analyzer, settings);
+                    Map<String, Float> weights = base;
                     if (searchType == SearchType.RM3) {
                         weights = RelevanceModel.expand(weights, QueryBuilder.toQuery(weights, settings), searcher, analyzer, settings);
                     }
