@@ -11,10 +11,11 @@ import org.apache.lucene.analysis.Analyzer;
 import org.apache.lucene.index.Term;
 import org.apache.lucene.search.BooleanClause;
 import org.apache.lucene.search.BooleanQuery;
+import org.apache.lucene.sandbox.search.CombinedFieldQuery;
 import org.apache.lucene.search.BoostQuery;
-import org.apache.lucene.search.CombinedFieldQuery;
 import org.apache.lucene.search.Query;
 import org.apache.lucene.search.TermQuery;
+import org.apache.lucene.util.BytesRef;
 
 public class QueryBuilder {
 
@@ -54,7 +55,8 @@ public class QueryBuilder {
         for (Map.Entry<String, Float> e : weights.entrySet()) {
             if (settings.combinedFields()) {
                 // BM25F: title and body counts are merged before saturation
-                Query combined = new CombinedFieldQuery.Builder(e.getKey())
+                Query combined = new CombinedFieldQuery.Builder()
+                    .addTerm(new BytesRef(e.getKey()))
                     .addField("title", settings.titleBoost())
                     .addField("body")
                     .build();

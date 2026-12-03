@@ -51,7 +51,7 @@ public class SearchEngine {
     }
 
     // Query weights, field weighting and RM3 feedback settings for the topic searches
-    record Settings(float titleWeight, float descWeight, float narrWeight, float titleBoost, boolean combinedFields,
+    public record Settings(float titleWeight, float descWeight, float narrWeight, float titleBoost, boolean combinedFields,
                     int fbDocs, int fbTerms, float lambda, float gate) {
 
         Settings withQuery(float titleWeight, float narrWeight, float titleBoost, boolean combinedFields) {
@@ -67,7 +67,7 @@ public class SearchEngine {
         }
     }
 
-    static final Settings DEFAULTS = new Settings(2f, 1f, 0.5f, 2f, true, 10, 30, 0.5f, 0f);
+    public static final Settings DEFAULTS = new Settings(2f, 1f, 0.5f, 2f, true, 10, 30, 0.5f, 0f);
 
     public static void search(SearchType searchType ,Path indexPath, List<Entry> queries, boolean querySet, Analyzer analyzer, Similarity similarity, Path outputPath, float titleBoost, float bodyBoost) throws Exception{
         if (outputPath.getParent() != null) Files.createDirectories(outputPath.getParent());
@@ -144,7 +144,7 @@ public class SearchEngine {
     }
 
     // Topic searches using the weighted title/description/narrative query, optionally expanded with RM3
-    public static void searchTopics(SearchType searchType, Path indexPath, List<Topic> topics, Analyzer analyzer, Similarity similarity, Path outputPath, Settings settings) throws Exception {
+    public static void searchTopics(SearchType searchType, Path indexPath, List<Topic> topics, Analyzer analyzer, Similarity similarity, Path outputPath, Settings settings, int numDocs) throws Exception {
         if (outputPath.getParent() != null) Files.createDirectories(outputPath.getParent());
         try (FSDirectory directory = FSDirectory.open(indexPath);
             DirectoryReader reader = DirectoryReader.open(directory);
@@ -157,7 +157,7 @@ public class SearchEngine {
                 if (searchType == SearchType.RM3) {
                     weights = RelevanceModel.expand(weights, QueryBuilder.toQuery(weights, settings), searcher, analyzer, settings);
                 }
-                searchQuery(QueryBuilder.toQuery(weights, settings), searcher, output, topic.number(), runTag(outputPath));
+                writeRun(output, topic.number(), hits(searcher, QueryBuilder.toQuery(weights, settings), numDocs), runTag(outputPath));
             }
         }
     }
@@ -267,7 +267,11 @@ public class SearchEngine {
     record Hit(String docno, float score) {}
 
     static List<Hit> hits(IndexSearcher searcher, Query query) throws IOException {
-        ScoreDoc[] scoreDocs = searcher.search(query, TOP_K).scoreDocs;
+        return hits(searcher, query, TOP_K);
+    }
+
+    static List<Hit> hits(IndexSearcher searcher, Query query, int numDocs) throws IOException {
+        ScoreDoc[] scoreDocs = searcher.search(query, numDocs).scoreDocs;
         List<Hit> hits = new ArrayList<>(scoreDocs.length);
         for (ScoreDoc sd : scoreDocs) {
             hits.add(new Hit(searcher.storedFields().document(sd.doc).get(ID_FIELD), sd.score));
