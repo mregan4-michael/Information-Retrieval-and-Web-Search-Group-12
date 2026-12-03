@@ -72,7 +72,7 @@ public class SearchEngine {
             return new Settings(titleWeight, descWeight, narrWeight, titleBoost, combinedFields, fbDocs, fbTerms, lambda, gate, clauses, minDocs, sharedFeedback, proximity, frPrior);
         }
 
-        // Clause-level instead of sentence-level narrative filtering
+        // Drop just the negative clauses of the narrative instead of whole sentences
         public Settings withClauses(boolean clauses) {
             return new Settings(titleWeight, descWeight, narrWeight, titleBoost, combinedFields, fbDocs, fbTerms, lambda, gate, clauses, minDocs, sharedFeedback, proximity, frPrior);
         }
@@ -168,8 +168,9 @@ public class SearchEngine {
         searchTopics(searchType, indexPath, topics, analyzer, List.of(similarity), outputPath, settings, numDocs);
     }
 
-    // Topic searches using the weighted title/description/narrative query, optionally expanded with RM3.
-    // Several similarities give one ranking each, fused with CombSUM. Topics run in parallel, the run file keeps their order
+    // Searches every topic with the weighted query (plus RM3 if asked).
+    // Give it a few similarities and each one ranks on its own, then CombSUM merges the lists.
+    // Topics run in parallel, the run file keeps their order
     public static void searchTopics(SearchType searchType, Path indexPath, List<Topic> topics, Analyzer analyzer, List<Similarity> similarities, Path outputPath, Settings settings, int numDocs) throws Exception {
         if (outputPath.getParent() != null) Files.createDirectories(outputPath.getParent());
         try (FSDirectory directory = FSDirectory.open(indexPath);
@@ -354,7 +355,7 @@ public class SearchEngine {
         return hits;
 }
 
-    // CombSUM (Fox & Shaw 1994): min-max normalised scores, summed per document
+    // CombSUM (Fox & Shaw 1994): squash each list's scores to 0-1, then add them up per doc
     static List<Hit> combSum(List<List<Hit>> rankings, int numDocs) {
         Map<String, Double> scores = new HashMap<>();
         for (List<Hit> ranking : rankings) {
