@@ -11,7 +11,7 @@ The course leaderboard only runs Java, so the system graded there is the Lucene 
 
 - British spellings in the FT are mapped to the American ones of the topics before stemming ("tyres" to "tires", "labour" to "labor").
 - The same weighted query, with clause-level narrative filtering and small bonuses for title/description word pairs that appear as a phrase or within 8 words (as in the sequential dependence model).
-- One RM3 expansion from the top 10 of the fused first pass, keeping only words seen in at least 2 of those documents.
+- One RM3 expansion from the top 10 of the fused first pass, keeping only words seen in at least 2 of those documents and weighting each word by its idf.
 - The expanded query is run under BM25, DFR and LM Jelinek-Mercer and fused with CombSUM, and Federal Register (FR94) scores are scaled by 0.7.
 
 Every run file holds the top 1000 documents per topic in TREC format.
@@ -215,10 +215,11 @@ The released qrels cover topics 401-425; topics 426-450 are held out.
 | + shared feedback from the fused first pass, 80 terms, lambda 0.4 | 0.4057 | 0.688 | 0.625 | 0.851 |
 | + FR94 scores x0.7              | 0.4093 | 0.696 | 0.633   | 0.851  |
 | + expansion words in at least 2 feedback docs | 0.4121 | 0.712 | 0.634 | 0.854 |
-| + word-pair proximity (leaderboard) | 0.4165 | 0.696 | 0.635 | 0.854 |
+| + word-pair proximity           | 0.4165 | 0.696 | 0.635   | 0.854  |
+| + idf-weighted expansion words (leaderboard) | 0.4206 | 0.704 | 0.629 | 0.865 |
 | RM3 + reranking (`final`)       | 0.4068 | 0.760 | 0.652   | 0.819  |
 
-All settings were tuned on these 25 topics (cross-validated MAP of the reranked setting: 0.4045), so the held-out topics 426-450 will likely score lower; they include more of the TREC "hard" topics. The leaderboard settings sit in flat regions (lambda 0.3-0.5, 50-120 terms, FR94 weight 0.6-0.85 and pair weights 0.03-0.08 all score within about 0.005) rather than on the single best run. Against the 0.3847 fusion run the leaderboard run is significantly better (paired randomisation p = 0.008, 18 topics better, 7 worse); the fusion gain over RM3 alone is not significant (16 better, 9 worse). The rows before the spelling map were run with the settings of their time (commit `239ea47`); the search modes now use the leaderboard settings.
+All settings were tuned on these 25 topics (cross-validated MAP of the reranked setting: 0.4045), so the held-out topics 426-450 will likely score lower; they include more of the TREC "hard" topics. The leaderboard settings sit in flat regions (lambda 0.3-0.5, 50-120 terms, FR94 weight 0.6-0.85 and pair weights 0.03-0.08 all score within about 0.005) rather than on the single best run. Against the 0.3847 fusion run the leaderboard run is significantly better (paired randomisation p = 0.002, 19 topics better, 6 worse). The idf weighting on its own is not significant (11 topics better, 14 worse; most of its gain is topics 413 and 415), but it helped at 24 of 27 nearby RM3 settings and on both halves of the topics. The fusion gain over RM3 alone is not significant either (16 better, 9 worse). The rows before the spelling map were run with the settings of their time (commit `239ea47`); the search modes now use the leaderboard settings.
 
 ## Main modes
 
@@ -246,6 +247,7 @@ Run with `-Dexec.args=<mode>`:
 | Title field weight in BM25F, BM25F on/off         | `SearchEngine.DEFAULTS`       | 2, on                        |
 | RM3 feedback docs / terms / lambda, coverage gate | `SearchEngine.DEFAULTS`       | 10 / 80 / 0.4, gate off (0)  |
 | Feedback docs a word must appear in, shared feedback from the fused first pass | `SearchEngine.DEFAULTS` | 2, on |
+| Expansion word weighting                          | `RelevanceModel.expand`       | RM1 weight x log(N / df)     |
 | Word-pair proximity weight (ordered and unordered each) | `SearchEngine.DEFAULTS`  | 0.05                         |
 | FR94 score weight                                 | `SearchEngine.DEFAULTS`       | 0.7                          |
 | British to American spellings                     | `src/main/resources/assignment2/british_spellings.txt` | about 1,300 word forms |

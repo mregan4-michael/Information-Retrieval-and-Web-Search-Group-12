@@ -58,8 +58,8 @@ public class SearchEngine {
         RM3
     }
 
-    // All the knobs for the topic searches: query weights, field weighting, the RM3 settings, shared feedback
-    // from the fused first pass, word-pair proximity and the FR94 prior
+    // Knobs for the topic searches, like the query weights, field weighting, RM3 and shared feedback,
+    // word-pair proximity and the FR94 prior
     public record Settings(float titleWeight, float descWeight, float narrWeight, float titleBoost, boolean combinedFields,
                     int fbDocs, int fbTerms, float lambda, float gate, boolean clauses,
                     int minDocs, boolean sharedFeedback, float proximity, float frPrior) {
@@ -82,8 +82,8 @@ public class SearchEngine {
         }
     }
 
-    // Picked on 401-425 from flat regions rather than the single best run: clause-level narrative, 80 feedback terms
-    // seen in at least 2 of the 10 feedback docs, lambda 0.4, word pairs at 0.05 each and FR94 scores x0.7
+    // Tuned on 401-425, but we went for values where the neighbours score about the same instead of the single best run.
+    // Clause-level narrative, 80 feedback terms seen in 2+ of the 10 feedback docs, lambda 0.4, word pairs at 0.05, FR94 x0.7
     public static final Settings DEFAULTS = new Settings(2f, 1f, 0.5f, 2f, true, 10, 80, 0.4f, 0f, true, 2, true, 0.05f, 0.7f);
 
     // The two other models we fuse with BM25 for the final run
@@ -168,16 +168,14 @@ public class SearchEngine {
         searchTopics(searchType, indexPath, topics, analyzer, List.of(similarity), outputPath, settings, numDocs);
     }
 
-    // Searches every topic with the weighted query (plus RM3 if asked).
-    // Give it a few similarities and each one ranks on its own, then CombSUM merges the lists.
-    // Topics run in parallel, the run file keeps their order
-
+    // Same search with no MuGI passages, this is the one the leaderboard runs
     public static void searchTopics(SearchType searchType, Path indexPath, List<Topic> topics, Analyzer analyzer, List<Similarity> similarities, Path outputPath, Settings settings, int numDocs) throws Exception {
         searchTopics(searchType, indexPath, topics, analyzer, similarities, outputPath, settings, numDocs, Map.of(), 0f);
     }
 
-    // Topic searches using the weighted title/description/narrative query, optionally mixed with MuGI passages
-    // and expanded with RM3. Several similarities give one ranking each (with its own feedback documents), fused with CombSUM
+    // Runs every topic with the weighted query, mixing in MuGI passages if there are any and RM3 if asked.
+    // Each similarity ranks the topic on its own and CombSUM merges the lists.
+    // Topics run in parallel but still get written in order
     public static void searchTopics(SearchType searchType, Path indexPath, List<Topic> topics, Analyzer analyzer, List<Similarity> similarities, Path outputPath, Settings settings, int numDocs,
                                     Map<String, List<String>> mugiRefs, float mugiBeta) throws Exception {
         if (outputPath.getParent() != null) Files.createDirectories(outputPath.getParent());
@@ -226,7 +224,7 @@ public class SearchEngine {
         }
     }
 
-    // Feedback docs for one shared RM3 model: the top of the first-pass rankings fused, which beats any one model's top 10
+    // Picks the feedback docs for the shared RM3 model from the fused first pass, which works better than any one model's top 10
     private static ScoreDoc[] feedbackDocs(List<IndexSearcher> searchers, Query firstPass, int fbDocs) throws IOException {
         List<List<Hit>> rankings = new ArrayList<>();
         for (IndexSearcher searcher : searchers) rankings.add(hits(searcher, firstPass, FIRST_PASS_DEPTH));
@@ -366,7 +364,7 @@ public class SearchEngine {
         return hits;
 }
 
-    // CombSUM (Fox & Shaw 1994): squash each list's scores to 0-1, then add them up per doc
+    // CombSUM (Fox & Shaw 1994) squashes each lists scores to 0-1 and adds them up per doc
     static List<Hit> combSum(List<List<Hit>> rankings, int numDocs) {
         Map<String, Double> scores = new HashMap<>();
         for (List<Hit> ranking : rankings) {

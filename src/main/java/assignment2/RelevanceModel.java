@@ -59,6 +59,13 @@ public class RelevanceModel {
         if (coverage < settings.gate()) return query;
 
         int numDocs = searcher.getIndexReader().numDocs();
+
+        // Words that show up all over the collection would otherwise fill the expansion, so weight each by its idf
+        for (Map.Entry<String, Double> e : rm1.entrySet()) {
+            int df = searcher.getIndexReader().docFreq(new Term("body", e.getKey()));
+            e.setValue(e.getValue() * Math.log((double) numDocs / Math.max(df, 1)));
+        }
+
         Map<String, Float> feedback = new LinkedHashMap<>();
         List<Map.Entry<String, Double>> ranked = rm1.entrySet().stream()
             .sorted(Map.Entry.<String, Double>comparingByValue().reversed())
